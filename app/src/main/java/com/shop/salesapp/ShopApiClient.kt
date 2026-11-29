@@ -42,7 +42,8 @@ data class ShopCustomer(val id: String, val name: String, val phone: String, val
 data class CreatedProduct(val sku: String, val name: String, val price: Int, val stock: Double, val imageId: String, val fractionalQuantity: Boolean = false, val unit: String = if (fractionalQuantity) "METRE" else "PIECE", val pricingUnit: String = "", val sizeVariant: String = "", val dateAdded: String = "", val costPrice: Int = 0)
 data class CreatedInvoice(
     val invoiceNumber: String, val total: Int, val pdfUrl: String, val paid: Int, val due: Int,
-    val paymentMode: String, val subtotal: Int, val discount: Int, val items: List<InvoiceLine>
+    val paymentMode: String, val subtotal: Int, val discount: Int, val items: List<InvoiceLine>,
+    val miscellaneousExtra: Int = 0
 )
 data class InvoicePdf(val fileName: String, val mimeType: String, val bytes: ByteArray)
 data class InvoiceLine(
@@ -70,7 +71,10 @@ data class ShopInvoice(
     val paid: Int = if (paymentMode.equals("Credit", ignoreCase = true)) 0 else total,
     val due: Int = if (paymentMode.equals("Credit", ignoreCase = true)) total else 0,
     val isVoided: Boolean = false,
-    val items: List<InvoiceLine> = emptyList()
+    val items: List<InvoiceLine> = emptyList(),
+    val subtotal: Int = 0,
+    val discount: Int = 0,
+    val miscellaneousExtra: Int = 0
 )
 data class PaymentReceipt(
     val id: String,
@@ -300,7 +304,10 @@ class ShopApiClient(baseUrl: String) {
                 paid = row.optDouble("paid", if (paymentMode == "Credit") 0.0 else total.toDouble()).toInt(),
                 due = row.optDouble("due", if (paymentMode == "Credit") total.toDouble() else 0.0).toInt(),
                 isVoided = row.optBoolean("voided", false),
-                items = invoiceItems
+                items = invoiceItems,
+                subtotal = row.optDouble("subtotal", 0.0).toInt(),
+                discount = row.optDouble("discount", 0.0).toInt(),
+                miscellaneousExtra = row.optDouble("miscellaneousExtra", 0.0).toInt()
             )
         }
     }
@@ -410,7 +417,8 @@ class ShopApiClient(baseUrl: String) {
         items: List<CartLine>,
         amountReceived: Int,
         paymentMethod: String,
-        discountValue: Double
+        discountValue: Double,
+        miscellaneousExtra: Int
     ): CreatedInvoice {
         val lineItems = JSONArray()
         items.forEach { line ->
@@ -432,6 +440,7 @@ class ShopApiClient(baseUrl: String) {
             .put("amountReceived", amountReceived)
             .put("paymentMethod", paymentMethod)
             .put("discountValue", discountValue)
+            .put("miscellaneousExtra", miscellaneousExtra)
             .put("items", lineItems)
         val row = request("createInvoice", idToken, body)
         val createdItems = mutableListOf<InvoiceLine>()
@@ -451,7 +460,8 @@ class ShopApiClient(baseUrl: String) {
         return CreatedInvoice(
             row.optString("invoiceNumber"), row.optDouble("total").toInt(), row.optString("pdfUrl"),
             row.optDouble("paid").toInt(), row.optDouble("due").toInt(), row.optString("paymentMode"),
-            row.optDouble("subtotal").toInt(), row.optDouble("discount").toInt(), createdItems
+            row.optDouble("subtotal").toInt(), row.optDouble("discount").toInt(), createdItems,
+            row.optDouble("miscellaneousExtra").toInt()
         )
     }
 

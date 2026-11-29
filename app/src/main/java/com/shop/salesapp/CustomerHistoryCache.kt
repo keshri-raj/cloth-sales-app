@@ -46,6 +46,9 @@ object CustomerHistoryCache {
                         pdfUrl = entry.optString("pdfUrl"),
                         paid = entry.optInt("paid", if (entry.optString("paymentMode") == "Credit") 0 else entry.optInt("total")),
                         due = entry.optInt("due", if (entry.optString("paymentMode") == "Credit") entry.optInt("total") else 0),
+                        subtotal = entry.optInt("subtotal"),
+                        discount = entry.optInt("discount"),
+                        miscellaneousExtra = entry.optInt("miscellaneousExtra"),
                         items = (0 until (entry.optJSONArray("items")?.length() ?: 0)).mapNotNull { itemIndex ->
                             val item = entry.optJSONArray("items")?.optJSONObject(itemIndex) ?: return@mapNotNull null
                             InvoiceLine(item.optString("sku"), item.optString("name"), item.optString("category"), item.optDouble("quantity"), item.optInt("unitPrice"), item.optInt("discount"), item.optInt("lineTotal"), item.optBoolean("voided", false), item.optBoolean("fractionalQuantity", false), item.optString("unit").ifBlank { if (item.optBoolean("fractionalQuantity", false)) "METRE" else "PIECE" }, item.optDouble("measureQuantity", 0.0).takeIf { it.isFinite() } ?: 0.0, item.optString("pricingUnit"))
@@ -94,6 +97,9 @@ object CustomerHistoryCache {
                         .put("paymentMode", sale.paymentMode)
                         .put("paid", sale.paid)
                         .put("due", sale.due)
+                        .put("subtotal", sale.subtotal)
+                        .put("discount", sale.discount)
+                        .put("miscellaneousExtra", sale.miscellaneousExtra)
                         .put("items", JSONArray(sale.items.map { item ->
                             JSONObject().put("sku", item.sku).put("name", item.name).put("category", item.category)
                                 .put("quantity", item.quantity).put("unitPrice", item.unitPrice).put("discount", item.discount)

@@ -109,18 +109,24 @@ object InvoicePdfGenerator {
                 drawRule(c, y - 5f)
             }
 
-            val needsDiscountRow = bill.items.any { it.discount > 0 }
-            val summaryHeight = if (needsDiscountRow) 154f else 132f
+            val needsDiscountRow = bill.discount > 0 || bill.items.any { it.discount > 0 }
+            val needsExtraRow = bill.miscellaneousExtra > 0
+            val summaryHeight = 132f + (if (needsDiscountRow) 21f else 0f) + (if (needsExtraRow) 21f else 0f)
             if (y + summaryHeight > PAGE_HEIGHT - 66f) {
                 finishPage()
                 startPage()
             }
             y += 12f
-            val subtotal = bill.items.sumOf { it.lineTotal + it.discount }
-            val discount = bill.items.sumOf { it.discount }
-            if (needsDiscountRow) {
+            val subtotal = bill.subtotal.takeIf { it > 0 } ?: bill.items.sumOf { it.lineTotal + it.discount }
+            val discount = bill.discount.takeIf { it > 0 } ?: bill.items.sumOf { it.discount }
+            if (needsDiscountRow || needsExtraRow) {
                 summaryRow(canvas!!, "Total amount", money(subtotal), y); y += 21f
-                summaryRow(canvas!!, "Discount", "− ${money(discount)}", y, orange); y += 23f
+                if (needsDiscountRow) {
+                    summaryRow(canvas!!, "Discount", "− ${money(discount)}", y, orange); y += 21f
+                }
+                if (needsExtraRow) {
+                    summaryRow(canvas!!, "Miscellaneous extra", "+ ${money(bill.miscellaneousExtra)}", y, navy); y += 23f
+                }
             }
             drawRule(canvas!!, y)
             y += 24f

@@ -37,6 +37,8 @@ internal data class BillFormDraft(
     val paymentMode: String = "",
     val discountValue: String = "",
     val discountEnabled: Boolean = false,
+    val miscellaneousExtraValue: String = "",
+    val miscellaneousExtraEnabled: Boolean = false,
     val creditAmountReceived: String = "",
     val creditPaymentMethod: String = ""
 )
@@ -227,6 +229,8 @@ internal object BillFormDraftCache {
                 paymentMode = root.optString("paymentMode"),
                 discountValue = root.optString("discountValue"),
                 discountEnabled = root.optBoolean("discountEnabled", false),
+                miscellaneousExtraValue = root.optString("miscellaneousExtraValue"),
+                miscellaneousExtraEnabled = root.optBoolean("miscellaneousExtraEnabled", false),
                 creditAmountReceived = root.optString("creditAmountReceived").takeUnless { it == "0" }.orEmpty(),
                 creditPaymentMethod = root.optString("creditPaymentMethod")
             )
@@ -237,6 +241,7 @@ internal object BillFormDraftCache {
         if (draft.customerName.isBlank() && draft.customerPhone.isBlank() && draft.customerEmail.isBlank() &&
             draft.customerAddress.isBlank() && draft.items.isEmpty() && draft.paymentMode.isBlank() &&
             draft.discountValue.isBlank() && !draft.discountEnabled && draft.creditAmountReceived.isBlank() &&
+            draft.miscellaneousExtraValue.isBlank() && !draft.miscellaneousExtraEnabled &&
             draft.creditPaymentMethod.isBlank()
         ) {
             clear(context)
@@ -276,6 +281,8 @@ internal object BillFormDraftCache {
             .put("paymentMode", draft.paymentMode)
             .put("discountValue", draft.discountValue)
             .put("discountEnabled", draft.discountEnabled)
+            .put("miscellaneousExtraValue", draft.miscellaneousExtraValue)
+            .put("miscellaneousExtraEnabled", draft.miscellaneousExtraEnabled)
             .put("creditAmountReceived", draft.creditAmountReceived)
             .put("creditPaymentMethod", draft.creditPaymentMethod)
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString(KEY_BILL, root.toString()).apply()

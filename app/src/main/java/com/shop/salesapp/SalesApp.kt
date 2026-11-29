@@ -247,6 +247,8 @@ internal fun SalesApp(operationScope: CoroutineScope) {
     var creditPaymentMethod by remember { mutableStateOf("") }
     var billDiscountValue by remember { mutableStateOf("") }
     var billDiscountEnabled by remember { mutableStateOf(false) }
+    var billMiscellaneousExtraValue by remember { mutableStateOf("") }
+    var billMiscellaneousExtraEnabled by remember { mutableStateOf(false) }
     var productName by remember { mutableStateOf("") }
     var productSizeVariant by remember { mutableStateOf("") }
     var productCategory by remember { mutableStateOf("") }
@@ -409,6 +411,8 @@ internal fun SalesApp(operationScope: CoroutineScope) {
                 paymentMode = paymentMode,
                 discountValue = billDiscountValue,
                 discountEnabled = billDiscountEnabled,
+                miscellaneousExtraValue = billMiscellaneousExtraValue,
+                miscellaneousExtraEnabled = billMiscellaneousExtraEnabled,
                 creditAmountReceived = creditAmountReceived,
                 creditPaymentMethod = creditPaymentMethod
             )
@@ -492,6 +496,8 @@ internal fun SalesApp(operationScope: CoroutineScope) {
         paymentMode = draft?.paymentMode.orEmpty()
         billDiscountValue = draft?.discountValue.orEmpty()
         billDiscountEnabled = draft?.discountEnabled ?: false
+        billMiscellaneousExtraValue = draft?.miscellaneousExtraValue.orEmpty()
+        billMiscellaneousExtraEnabled = draft?.miscellaneousExtraEnabled ?: false
         creditAmountReceived = draft?.creditAmountReceived?.takeUnless { it == "0" }.orEmpty()
         creditPaymentMethod = draft?.creditPaymentMethod.orEmpty()
         orderMode = false
@@ -519,7 +525,7 @@ internal fun SalesApp(operationScope: CoroutineScope) {
 
     LaunchedEffect(
         screen, customerName, customerPhone, customerEmail, customerAddress, customerExists, cart.toList(),
-        paymentMode, billDiscountValue, billDiscountEnabled, creditAmountReceived, creditPaymentMethod,
+        paymentMode, billDiscountValue, billDiscountEnabled, billMiscellaneousExtraValue, billMiscellaneousExtraEnabled, creditAmountReceived, creditPaymentMethod,
         productName, productSizeVariant, productCategory, sellingPrice, unitCost, openingStock,
         fractionalQuantity, productUnit, productPricingUnit, productImageBase64, createdQrSku
     ) {
@@ -1880,6 +1886,8 @@ internal fun SalesApp(operationScope: CoroutineScope) {
                     paymentMode = paymentMode,
                     discountValue = billDiscountValue,
                     discountEnabled = billDiscountEnabled,
+                    miscellaneousExtraValue = billMiscellaneousExtraValue,
+                    miscellaneousExtraEnabled = billMiscellaneousExtraEnabled,
                     creditAmountReceived = creditAmountReceived,
                     creditPaymentMethod = creditPaymentMethod,
                     cart = cart,
@@ -1926,6 +1934,11 @@ internal fun SalesApp(operationScope: CoroutineScope) {
                     onDiscountEnabled = { enabled ->
                         billDiscountEnabled = enabled
                         if (!enabled) billDiscountValue = ""
+                    },
+                    onMiscellaneousExtraValue = { billMiscellaneousExtraValue = it },
+                    onMiscellaneousExtraEnabled = { enabled ->
+                        billMiscellaneousExtraEnabled = enabled
+                        if (!enabled) billMiscellaneousExtraValue = ""
                     },
                     onCreditAmountReceived = { creditAmountReceived = it },
                     onCreditPaymentMethod = { creditPaymentMethod = it },
@@ -2068,9 +2081,10 @@ internal fun SalesApp(operationScope: CoroutineScope) {
                                         val allItemsAtCost = invoiceItems.isNotEmpty() && invoiceItems.all { it.sellAtCost }
                                         val discountInput = if (allItemsAtCost) 0.0 else billDiscountValue.toDoubleOrNull() ?: 0.0
                                         val discountAmount = discountInput.roundToInt()
-                                        val total = subtotal - discountAmount
+                                        val miscellaneousExtra = if (billMiscellaneousExtraEnabled) billMiscellaneousExtraValue.toIntOrNull() ?: 0 else 0
+                                        val total = subtotal - discountAmount + miscellaneousExtra
                                         val amountReceived = if (invoicePayment == "Credit") invoiceCreditAmount else total
-                                        api.createInvoice(token, invoiceCustomer.name, invoiceCustomer.phone, invoiceCustomer.email, invoiceAddress, invoicePayment, invoiceItems, amountReceived, invoicePaymentMethod, discountInput)
+                                        api.createInvoice(token, invoiceCustomer.name, invoiceCustomer.phone, invoiceCustomer.email, invoiceAddress, invoicePayment, invoiceItems, amountReceived, invoicePaymentMethod, discountInput, miscellaneousExtra)
                                     }
                                 }.onSuccess { created ->
                                     dismissKeyboard()
@@ -2085,6 +2099,9 @@ internal fun SalesApp(operationScope: CoroutineScope) {
                                         pdfUrl = created.pdfUrl,
                                         paid = created.paid,
                                         due = created.due,
+                                        subtotal = created.subtotal,
+                                        discount = created.discount,
+                                        miscellaneousExtra = created.miscellaneousExtra,
                                         items = created.items.ifEmpty { invoiceItems.map { line ->
                                             InvoiceLine(
                                                 sku = line.product.sku,
@@ -2125,6 +2142,8 @@ internal fun SalesApp(operationScope: CoroutineScope) {
                                     creditPaymentMethod = ""
                                     billDiscountValue = ""
                                     billDiscountEnabled = false
+                                    billMiscellaneousExtraValue = ""
+                                    billMiscellaneousExtraEnabled = false
                                 }.onFailure { message = it.message ?: "Could not save the bill." }
                                 savingInvoice = false
                             }
@@ -2147,6 +2166,8 @@ internal fun SalesApp(operationScope: CoroutineScope) {
                         creditPaymentMethod = ""
                         billDiscountValue = ""
                         billDiscountEnabled = false
+                        billMiscellaneousExtraValue = ""
+                        billMiscellaneousExtraEnabled = false
                         query = ""
                         catalogQuery = ""
                         newCustomerName = ""

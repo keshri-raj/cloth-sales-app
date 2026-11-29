@@ -45,6 +45,7 @@ import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.ShoppingBag
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -297,6 +298,8 @@ fun BillScreen(
     paymentMode: String,
     discountValue: String,
     discountEnabled: Boolean,
+    miscellaneousExtraValue: String,
+    miscellaneousExtraEnabled: Boolean,
     creditAmountReceived: String,
     creditPaymentMethod: String,
     cart: List<CartLine>,
@@ -308,6 +311,8 @@ fun BillScreen(
     onPaymentMode: (String) -> Unit,
     onDiscountValue: (String) -> Unit,
     onDiscountEnabled: (Boolean) -> Unit,
+    onMiscellaneousExtraValue: (String) -> Unit,
+    onMiscellaneousExtraEnabled: (Boolean) -> Unit,
     onCreditAmountReceived: (String) -> Unit,
     onCreditPaymentMethod: (String) -> Unit,
     onSelectCustomer: (ShopCustomer) -> Unit,
@@ -329,6 +334,8 @@ fun BillScreen(
     var showNewCustomerDialog by remember { mutableStateOf(false) }
     var showDiscountDialog by remember { mutableStateOf(false) }
     var discountDraft by remember { mutableStateOf("") }
+    var showMiscellaneousExtraDialog by remember { mutableStateOf(false) }
+    var miscellaneousExtraDraft by remember { mutableStateOf("") }
     var editingPriceSku by remember { mutableStateOf<String?>(null) }
     var priceDraft by remember { mutableStateOf(TextFieldValue("")) }
     var manualPriceDraft by remember { mutableStateOf("") }
@@ -348,7 +355,8 @@ fun BillScreen(
     val hasSomeCostPricedItems = cart.any { it.sellAtCost }
     val parsedDiscount = discountValue.toDoubleOrNull() ?: 0.0
     val discountAmount = if (billWideAtCost) 0 else parsedDiscount.roundToInt()
-    val total = subtotal - discountAmount
+    val miscellaneousExtraAmount = if (miscellaneousExtraEnabled) miscellaneousExtraValue.toIntOrNull() ?: 0 else 0
+    val total = subtotal - discountAmount + miscellaneousExtraAmount
     fun amountExceedsBill(amount: String): Boolean {
         val normalizedAmount = amount.filter(Char::isDigit).trimStart('0').ifBlank { "0" }
         val billTotalText = total.coerceAtLeast(0).toString()
@@ -363,7 +371,7 @@ fun BillScreen(
     }
     val validDiscount = billWideAtCost || !discountEnabled || (
         cart.isNotEmpty() && discountValue.toDoubleOrNull() != null && parsedDiscount >= 0 &&
-            discountAmount <= maxDiscount && total >= costSubtotal
+            discountAmount <= maxDiscount && subtotal - discountAmount >= costSubtotal
         )
     val canApplyDiscount = cart.isNotEmpty() && !billWideAtCost && maxDiscount > 0
     val validCartQuantityAndPrice = cart.all {
@@ -408,6 +416,7 @@ fun BillScreen(
     val keyboard = LocalSoftwareKeyboardController.current
     val focusManager = LocalFocusManager.current
     val discountDialogFocusRequester = remember { FocusRequester() }
+    val miscellaneousExtraFocusRequester = remember { FocusRequester() }
     val priceDialogFocusRequester = remember { FocusRequester() }
     val phoneFocusRequester = remember { FocusRequester() }
     val creditAmountFocusRequester = remember { FocusRequester() }
@@ -440,6 +449,13 @@ fun BillScreen(
         if (showDiscountDialog) {
             delay(180)
             discountDialogFocusRequester.requestFocus()
+            keyboard?.show()
+        }
+    }
+    LaunchedEffect(showMiscellaneousExtraDialog) {
+        if (showMiscellaneousExtraDialog) {
+            delay(180)
+            miscellaneousExtraFocusRequester.requestFocus()
             keyboard?.show()
         }
     }
@@ -492,7 +508,7 @@ fun BillScreen(
                 onClear = { showClearConfirmation = true },
                 clearEnabled = !saving && (customerName.isNotBlank() || customerPhone.isNotBlank() || customerEmail.isNotBlank() ||
                     customerAddress.isNotBlank() || cart.isNotEmpty() || paymentMode.isNotBlank() ||
-                    discountValue.isNotBlank() || creditAmountReceived != "0" || creditPaymentMethod.isNotBlank()
+                    discountValue.isNotBlank() || miscellaneousExtraValue.isNotBlank() || creditAmountReceived != "0" || creditPaymentMethod.isNotBlank()
                 )
             )
         }
@@ -805,11 +821,43 @@ fun BillScreen(
                                 onCheckedChange = onSellAllAtCost
                             )
                         }
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                            Text(tr("Miscellaneous extra", "अन्य अतिरिक्त खर्च"), Modifier.weight(1f), color = Ink, fontSize = 15.sp)
+                            Text(
+                                if (miscellaneousExtraAmount > 0) "+ ₹$miscellaneousExtraAmount" else "₹0",
+                                color = if (miscellaneousExtraAmount > 0) Teal else Muted,
+                                fontSize = 15.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            if (miscellaneousExtraEnabled) {
+                                TextButton(
+                                    onClick = {
+                                        miscellaneousExtraDraft = miscellaneousExtraValue
+                                        showMiscellaneousExtraDialog = true
+                                    },
+                                    contentPadding = PaddingValues(horizontal = 5.dp)
+                                ) { Text(tr("Edit", "बदलें"), color = Teal, fontSize = 13.sp) }
+                            }
+                            Switch(
+                                checked = miscellaneousExtraEnabled,
+                                enabled = cart.isNotEmpty() || miscellaneousExtraEnabled,
+                                onCheckedChange = { enabled ->
+                                    if (enabled && cart.isNotEmpty()) {
+                                        miscellaneousExtraDraft = miscellaneousExtraValue
+                                        showMiscellaneousExtraDialog = true
+                                    } else if (!enabled) onMiscellaneousExtraEnabled(false)
+                                }
+                            )
+                        }
                         Divider(color = Color(0xFFE7EBF0), thickness = 1.dp)
                         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                             Column(Modifier.weight(1f)) {
                                 Text(tr("Total", "कुल"), color = Ink, fontSize = 19.sp, fontWeight = FontWeight.Bold)
-                                Text(tr("Price − Discount", "कीमत − छूट"), color = Muted, fontSize = 11.sp)
+                                Text(
+                                    if (miscellaneousExtraAmount > 0) tr("Price − Discount + Extra", "कीमत − छूट + अतिरिक्त") else tr("Price − Discount", "कीमत − छूट"),
+                                    color = Muted,
+                                    fontSize = 11.sp
+                                )
                             }
                             Text("₹${total.coerceAtLeast(0)}", fontSize = 23.sp, fontWeight = FontWeight.Bold, color = Teal)
                         }
@@ -868,6 +916,34 @@ fun BillScreen(
           verticalArrangement = Arrangement.spacedBy(5.dp)
       ) {
           if (!orderMode && cart.isNotEmpty()) {
+              Box(Modifier.fillMaxWidth().height(70.dp)) {
+                  Surface(
+                      modifier = Modifier.align(Alignment.CenterStart).size(66.dp).clickable(onClick = onFindProduct),
+                      shape = CircleShape,
+                      color = Color(0xFFEAF2FA),
+                      border = BorderStroke(1.5.dp, Ink),
+                      shadowElevation = 4.dp
+                  ) {
+                      Box(contentAlignment = Alignment.Center) {
+                          Icon(
+                              Icons.Rounded.QrCode2,
+                              contentDescription = tr("Add another product", "एक और सामान जोड़ें"),
+                              tint = Ink,
+                              modifier = Modifier.size(54.dp)
+                          )
+                          Surface(
+                              modifier = Modifier.align(Alignment.TopEnd).size(24.dp),
+                              shape = CircleShape,
+                              color = Ink,
+                              border = BorderStroke(1.dp, Paper)
+                          ) {
+                              Box(contentAlignment = Alignment.Center) {
+                                  Text("+", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.ExtraBold, lineHeight = 13.sp)
+                              }
+                          }
+                      }
+                  }
+              }
               Surface(
                   modifier = Modifier.fillMaxWidth(),
                   shape = RoundedCornerShape(14.dp),
@@ -878,12 +954,12 @@ fun BillScreen(
                       Text(tr("Payment status", "भुगतान की स्थिति"), color = Ink, fontSize = 16.sp, fontWeight = FontWeight.Bold)
                       Row(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
                           if (paidStatusSelected) {
-                              Button(onClick = { onPaymentMode("Paid") }, modifier = Modifier.weight(1f).height(48.dp), contentPadding = PaddingValues(2.dp), shape = RoundedCornerShape(12.dp)) {
+                              Button(onClick = { onPaymentMode("Paid") }, modifier = Modifier.weight(1f).height(48.dp), contentPadding = PaddingValues(2.dp), shape = RoundedCornerShape(12.dp), colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF1B5E20), contentColor = Color.White)) {
                                   Text(tr("Paid in full", "पूरा भुगतान"), fontSize = 16.sp, fontWeight = FontWeight.Bold, maxLines = 1)
                               }
                           } else {
-                              OutlinedButton(onClick = { onPaymentMode("Paid") }, modifier = Modifier.weight(1f).height(48.dp), contentPadding = PaddingValues(2.dp), shape = RoundedCornerShape(12.dp)) {
-                                  Text(tr("Paid in full", "पूरा भुगतान"), fontSize = 16.sp, maxLines = 1)
+                              OutlinedButton(onClick = { onPaymentMode("Paid") }, modifier = Modifier.weight(1f).height(48.dp), contentPadding = PaddingValues(2.dp), shape = RoundedCornerShape(12.dp), border = BorderStroke(1.dp, Color(0xFF1B5E20)), colors = ButtonDefaults.outlinedButtonColors(contentColor = Color(0xFF1B5E20))) {
+                                  Text(tr("Paid in full", "पूरा भुगतान"), fontSize = 16.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
                               }
                           }
                           if (isCredit) {
@@ -891,15 +967,18 @@ fun BillScreen(
                                   onClick = { focusCreditAmount() },
                                   modifier = Modifier.weight(1f).height(48.dp),
                                   contentPadding = PaddingValues(2.dp),
-                                  shape = RoundedCornerShape(12.dp)
+                                  shape = RoundedCornerShape(12.dp),
+                                  colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFB71C1C), contentColor = Color.White)
                               ) { Text(tr("Due / credit", "बाकी / उधार"), fontSize = 16.sp, fontWeight = FontWeight.Bold, maxLines = 1) }
                           } else {
                               OutlinedButton(
                                   onClick = { focusCreditAmount() },
                                   modifier = Modifier.weight(1f).height(48.dp),
                                   contentPadding = PaddingValues(2.dp),
-                                  shape = RoundedCornerShape(12.dp)
-                              ) { Text(tr("Due / credit", "बाकी / उधार"), fontSize = 16.sp, maxLines = 1) }
+                                  shape = RoundedCornerShape(12.dp),
+                                  border = BorderStroke(1.dp, Color(0xFFB71C1C)),
+                                  colors = ButtonDefaults.outlinedButtonColors(contentColor = Color(0xFFB71C1C))
+                              ) { Text(tr("Due / credit", "बाकी / उधार"), fontSize = 16.sp, fontWeight = FontWeight.SemiBold, maxLines = 1) }
                           }
                       }
                       if (paidStatusSelected) {
@@ -1102,6 +1181,74 @@ fun BillScreen(
                 TextButton(
                     onClick = {
                         showDiscountDialog = false
+                        keyboard?.hide()
+                        focusManager.clearFocus()
+                    }
+                ) { Text(tr("Cancel", "रद्द करें")) }
+            }
+        )
+    }
+    if (showMiscellaneousExtraDialog) {
+        val extraAmount = miscellaneousExtraDraft.toIntOrNull()
+        val validExtra = cart.isNotEmpty() && extraAmount != null && extraAmount > 0
+        AlertDialog(
+            onDismissRequest = {
+                showMiscellaneousExtraDialog = false
+                keyboard?.hide()
+                focusManager.clearFocus()
+            },
+            title = { Text(tr("Miscellaneous extra", "अन्य अतिरिक्त खर्च"), color = Ink, fontWeight = FontWeight.Bold) },
+            text = {
+                Column(
+                    Modifier.heightIn(max = dialogContentMaxHeight).verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Text(
+                        tr("Add transport, packing, or other bill charges.", "बिल में परिवहन, पैकिंग या अन्य खर्च जोड़ें।"),
+                        color = Muted,
+                        fontSize = 14.sp
+                    )
+                    OutlinedTextField(
+                        value = miscellaneousExtraDraft,
+                        onValueChange = { value -> miscellaneousExtraDraft = value.filter(Char::isDigit) },
+                        modifier = Modifier.fillMaxWidth().focusRequester(miscellaneousExtraFocusRequester),
+                        placeholder = { Text(tr("Extra amount (₹)", "अतिरिक्त राशि (₹)"), color = Muted) },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        textStyle = androidx.compose.ui.text.TextStyle(fontSize = 20.sp),
+                        shape = RoundedCornerShape(14.dp)
+                    )
+                    if (extraAmount != null && extraAmount > 0) {
+                        Surface(shape = RoundedCornerShape(10.dp), color = Color(0xFFEAF4F7)) {
+                            Text(
+                                tr("Extra: + ₹$extraAmount · New total: ₹${total - miscellaneousExtraAmount + extraAmount}", "अतिरिक्त: + ₹$extraAmount · नया कुल: ₹${total - miscellaneousExtraAmount + extraAmount}"),
+                                modifier = Modifier.fillMaxWidth().padding(10.dp),
+                                color = Teal,
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        if (validExtra) {
+                            onMiscellaneousExtraValue(extraAmount.toString())
+                            onMiscellaneousExtraEnabled(true)
+                        }
+                        showMiscellaneousExtraDialog = false
+                        keyboard?.hide()
+                        focusManager.clearFocus()
+                    },
+                    enabled = validExtra
+                ) { Text(tr("Apply", "लागू करें")) }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = {
+                        showMiscellaneousExtraDialog = false
                         keyboard?.hide()
                         focusManager.clearFocus()
                     }

@@ -15,7 +15,7 @@ const APP = {
   sheets: {
     Inventory: ['SKU', 'Product Name', 'Category', 'Supplier', 'Unit Cost', 'Selling Price', 'Opening Stock', 'Reorder Level', 'Purchased Qty', 'Sold Qty', 'Current Stock', 'Stock Value', 'Stock Status', 'QR Code', 'Image ID', 'Availability', 'Fractional Quantity', 'Unit', 'Pricing Unit', 'Size / Variant', 'Date Added'],
     Customers: ['Customer ID', 'Customer Name', 'Phone', 'Email', 'City / Address', 'Customer Type', 'Total Orders', 'Total Spent', 'Last Purchase Date'],
-    'Sales Invoices': ['Invoice #', 'Date', 'Customer ID', 'Customer Name', 'Items', 'Invoice Total', 'Gross Profit', 'Payment Mode', 'Invoice File', 'Customer Phone', 'Status'],
+    'Sales Invoices': ['Invoice #', 'Date', 'Customer ID', 'Customer Name', 'Items', 'Invoice Total', 'Gross Profit', 'Payment Mode', 'Invoice File', 'Customer Phone', 'Status', 'Miscellaneous Extra'],
     'Sales Items': ['Invoice #', 'Date', 'SKU', 'Product Name', 'Category', 'Quantity', 'Unit Price', 'Discount', 'Line Total', 'COGS', 'Gross Profit', 'Status', 'Unit', 'Pricing Unit', 'Measure Quantity'],
     Payments: ['Payment ID', 'Date', 'Customer ID', 'Customer Phone', 'Invoice #', 'Amount', 'Payment Method', 'Received By', 'Notes', 'Receipt #', 'Client Request ID', 'Status'],
     'Stock Adjustments': ['Adjustment ID', 'Date', 'SKU', 'Quantity Added', 'Reason', 'Adjusted By'],
@@ -883,6 +883,9 @@ function listBills_(config, phone) {
         customerName: String(row['Customer Name'] || customer['Customer Name'] || ''),
         phone: String(row['Customer Phone'] || customer.Phone || ''),
         total: total,
+        subtotal: (invoiceLinesByInvoice[invoiceNumber] || []).filter(function (line) { return !line.voided; }).reduce(function (sum, line) { return sum + line.lineTotal + line.discount; }, 0),
+        discount: (invoiceLinesByInvoice[invoiceNumber] || []).filter(function (line) { return !line.voided; }).reduce(function (sum, line) { return sum + line.discount; }, 0),
+        miscellaneousExtra: Number(row['Miscellaneous Extra'] || 0),
         paymentMode: String(row['Payment Mode'] || ''),
         pdfUrl: String(row['Invoice File'] || ''),
         paid: Math.min(total, paid),
@@ -950,6 +953,7 @@ function invoicePdf_(config, payload) {
     number: invoiceNumber, date: date,
     subtotal: lines.reduce(function (sum, line) { return sum + Math.round(invoicePriceQuantity_(line.quantity, line.measureQuantity, line.unit, line.pricingUnit) * line.unitPrice); }, 0),
     discount: lines.reduce(function (sum, line) { return sum + line.discount; }, 0),
+    miscellaneousExtra: Number(invoiceRow['Miscellaneous Extra'] || 0),
     total: total,
     paymentMode: String(invoiceRow['Payment Mode'] || ''), paid: paid, due: Math.max(0, total - paid),
   };
@@ -1016,6 +1020,7 @@ function generateInvoicePdf_(config, payload) {
     number: invoiceNumber, date: date,
     subtotal: lines.reduce(function (sum, line) { return sum + Math.round(invoicePriceQuantity_(line.quantity, line.measureQuantity, line.unit, line.pricingUnit) * line.unitPrice); }, 0),
     discount: lines.reduce(function (sum, line) { return sum + line.discount; }, 0),
+    miscellaneousExtra: Number(invoiceRow['Miscellaneous Extra'] || 0),
     total: total, paymentMode: String(invoiceRow['Payment Mode'] || ''), paid: paid, due: Math.max(0, total - paid),
   };
   const customer = { name: String(invoiceRow['Customer Name'] || ''), phone: String(invoiceRow['Customer Phone'] || '') };
@@ -1451,6 +1456,7 @@ function createInvoice_(config, payload, userEmail) {
   // These are line-level fields; make sure the live Shop schema is ready before
   // reading headers or reserving rows for a measured-price sale.
   ensureColumns_(config, 'Sales Items', ['Status', 'Unit', 'Pricing Unit', 'Measure Quantity']);
+  ensureColumns_(config, 'Sales Invoices', ['Miscellaneous Extra']);
   const tables = getTables_(config, ['Inventory', 'Customers', 'Sales Invoices', 'Sales Items', 'Payments']);
   const inventory = tables.Inventory;
   const customers = tables.Customers;
@@ -1542,6 +1548,11 @@ function createInvoice_(config, payload, userEmail) {
   }
   const billDiscount = Math.round(discountValue);
   if (billDiscount > subtotal) throw apiError_('Discount cannot be more than the bill subtotal.', 400);
+  const miscellaneousExtraInput = Number(payload.miscellaneousExtra || 0);
+  if (!Number.isFinite(miscellaneousExtraInput) || miscellaneousExtraInput < 0 || !Number.isInteger(miscellaneousExtraInput)) {
+    throw apiError_('Enter a valid miscellaneous extra amount.', 400);
+  }
+  const miscellaneousExtra = miscellaneousExtraInput;
   if (billDiscount > 0 && subtotal > 0) {
     const allocations = resolvedLines.map(function (line, index) {
       const exact = billDiscount * line.lineTotal / subtotal;
@@ -1558,10 +1569,11 @@ function createInvoice_(config, payload, userEmail) {
       line.lineTotal -= allocation.amount;
     });
   }
-  const total = subtotal - billDiscount;
+  const merchandiseTotal = subtotal - billDiscount;
+  const total = merchandiseTotal + miscellaneousExtra;
   if (!Number.isFinite(total) || total <= 0) throw apiError_('The bill total must be greater than zero. Check the item prices and discounts.', 400);
   const combinedCost = resolvedLines.reduce(function (sum, line) { return sum + invoicePriceQuantity_(line.quantity, line.measureQuantity, line.unit, line.pricingUnit) * line.unitCost; }, 0);
-  if (total + 0.000001 < combinedCost) {
+  if (merchandiseTotal + 0.000001 < combinedCost) {
     throw apiError_('Discount is too high. The bill total cannot be below the combined purchase cost of the items.', 400);
   }
   if (!String(customer['Customer Name'] || name || '').trim()) throw apiError_('Enter the customer name before saving this bill.', 400);
@@ -1592,6 +1604,7 @@ function createInvoice_(config, payload, userEmail) {
         'Invoice File': '',
         'Customer Phone': phone,
         Status: 'ACTIVE',
+        'Miscellaneous Extra': miscellaneousExtra,
       },
     });
     resolvedLines.forEach(function (line, index) {
@@ -1612,7 +1625,7 @@ function createInvoice_(config, payload, userEmail) {
       });
     }
     writeRecords_(config, plans, ['Inventory', 'Customers', 'Sales Invoices', 'Sales Items', 'Payments']);
-    return { invoiceNumber: number, customer: customerSummary, items: resolvedLines, subtotal: subtotal, discount: billDiscount, total: total, paid: amountReceived, due: due, paymentMode: savedPaymentMode, pdfUrl: '' };
+    return { invoiceNumber: number, customer: customerSummary, items: resolvedLines, subtotal: subtotal, discount: billDiscount, miscellaneousExtra: miscellaneousExtra, total: total, paid: amountReceived, due: due, paymentMode: savedPaymentMode, pdfUrl: '' };
   } catch (error) {
     throw error;
   }
@@ -1694,7 +1707,7 @@ function writeRecords_(config, rowPlans, affectedTables) {
   const requests = [];
   rowPlans.forEach(function (plan) {
     requests.push.apply(requests, updateRowRequest_(plan.table, plan.rowNumber, plan.record));
-    const formulas = formulasForRow_(plan.title, plan.rowNumber);
+    const formulas = formulasForRow_(plan.title, plan.rowNumber, plan.table.headers);
     Object.keys(formulas).forEach(function (header) {
       const columnIndex = plan.table.headers.indexOf(header);
       if (columnIndex < 0) return;
@@ -1738,7 +1751,7 @@ function updateCellsRequest_(table, rowNumber, startColumnIndex, endColumnIndex,
   };
 }
 
-function formulasForRow_(title, row) {
+function formulasForRow_(title, row, headers) {
   if (title === 'Inventory') return {
     'Purchased Qty': '=IF(A' + row + '="","",SUMIFS(\'Purchase Items\'!$F$2:$F$1000,\'Purchase Items\'!$C$2:$C$1000,A' + row + '))',
     'Sold Qty': '=IF(A' + row + '="","",SUMIFS(\'Sales Items\'!$F$2:$F$1000,\'Sales Items\'!$C$2:$C$1000,A' + row + ',\'Sales Items\'!$L$2:$L$1000,"<>VOIDED"))',
@@ -1751,12 +1764,17 @@ function formulasForRow_(title, row) {
     'Total Spent': '=IF(A' + row + '="","",SUMIFS(\'Sales Invoices\'!$F$2:$F$1000,\'Sales Invoices\'!$C$2:$C$1000,A' + row + ',\'Sales Invoices\'!$K$2:$K$1000,"<>VOIDED"))',
     'Last Purchase Date': '=IF(A' + row + '="","",IF(COUNTIFS(\'Sales Invoices\'!$C$2:$C$1000,A' + row + ',\'Sales Invoices\'!$K$2:$K$1000,"<>VOIDED")=0,"",MAXIFS(\'Sales Invoices\'!$B$2:$B$1000,\'Sales Invoices\'!$C$2:$C$1000,A' + row + ',\'Sales Invoices\'!$K$2:$K$1000,"<>VOIDED")))',
   };
-  if (title === 'Sales Invoices') return {
+  if (title === 'Sales Invoices') {
+    const miscellaneousExtraIndex = (headers || []).indexOf('Miscellaneous Extra');
+    const miscellaneousExtraColumn = miscellaneousExtraIndex >= 0 ? columnLetter_(miscellaneousExtraIndex + 1) : '';
+    const miscellaneousExtraFormula = miscellaneousExtraColumn ? '+IFERROR(' + miscellaneousExtraColumn + row + ',0)' : '';
+    return {
     'Customer Name': '=IF(C' + row + '="","",IFERROR(VLOOKUP(C' + row + ',Customers!$A$2:$I$1000,2,FALSE),""))',
     Items: '=IF(A' + row + '="","",COUNTIFS(\'Sales Items\'!$A$2:$A$1000,A' + row + ',\'Sales Items\'!$L$2:$L$1000,"<>VOIDED"))',
-    'Invoice Total': '=IF(A' + row + '="","",SUMIFS(\'Sales Items\'!$I$2:$I$1000,\'Sales Items\'!$A$2:$A$1000,A' + row + ',\'Sales Items\'!$L$2:$L$1000,"<>VOIDED"))',
+    'Invoice Total': '=IF(A' + row + '="","",SUMIFS(\'Sales Items\'!$I$2:$I$1000,\'Sales Items\'!$A$2:$A$1000,A' + row + ',\'Sales Items\'!$L$2:$L$1000,"<>VOIDED")' + miscellaneousExtraFormula + ')',
     'Gross Profit': '=IF(A' + row + '="","",SUMIFS(\'Sales Items\'!$K$2:$K$1000,\'Sales Items\'!$A$2:$A$1000,A' + row + ',\'Sales Items\'!$L$2:$L$1000,"<>VOIDED"))',
-  };
+    };
+  }
   if (title === 'Sales Items') return {
     Date: '=IF(A' + row + '="","",IFERROR(VLOOKUP(A' + row + ',\'Sales Invoices\'!$A$2:$H$1000,2,FALSE),""))',
     'Product Name': '=IF(C' + row + '="","",IFERROR(VLOOKUP(C' + row + ',Inventory!$A$2:$M$1000,2,FALSE),""))',
@@ -1766,6 +1784,16 @@ function formulasForRow_(title, row) {
     'Gross Profit': '=IF(OR(C' + row + '="",F' + row + '=""),"",I' + row + '-J' + row + ')',
   };
   return {};
+}
+
+function columnLetter_(columnNumber) {
+  let result = '';
+  while (columnNumber > 0) {
+    const remainder = (columnNumber - 1) % 26;
+    result = String.fromCharCode(65 + remainder) + result;
+    columnNumber = Math.floor((columnNumber - 1) / 26);
+  }
+  return result;
 }
 
 function buildInvoicePdf_(invoice, customer, lines) {
@@ -1799,7 +1827,7 @@ function buildInvoicePdf_(invoice, customer, lines) {
     '<h1 class="title">INVOICE</h1><p class="date"><b>Date</b><span>' + escape(dateLabel) + '</span></p>' +
     '<section class="parties"><div class="party"><h2>Billed to</h2><p class="name">' + escape(customer.name || 'Walk-in customer') + '</p><p class="details">' + escape(customer.phone || '') + '</p></div><div class="party"><h2>From</h2><p class="name"><b>Avani Suto</b></p><p class="details">Main Road, Ward No 11<br>Simri Bakhtiarpur<br>Saharsa-852127, Bihar</p></div></section>' +
     '<table class="items"><thead><tr><th class="item">Item</th><th class="qty num">Quantity</th><th class="price num">Price</th><th class="amount num">Amount</th></tr></thead><tbody>' + bodyRows + '</tbody></table>' +
-    (invoice.discount > 0 ? '<div class="total-row"><span>Subtotal</span><strong>' + money(invoice.subtotal) + '</strong></div><div class="total-row"><span>Discount</span><strong>− ' + money(invoice.discount) + '</strong></div>' : '') +
+    (invoice.discount > 0 || invoice.miscellaneousExtra > 0 ? '<div class="total-row"><span>Subtotal</span><strong>' + money(invoice.subtotal) + '</strong></div>' + (invoice.discount > 0 ? '<div class="total-row"><span>Discount</span><strong>− ' + money(invoice.discount) + '</strong></div>' : '') + (invoice.miscellaneousExtra > 0 ? '<div class="total-row"><span>Miscellaneous extra</span><strong>+ ' + money(invoice.miscellaneousExtra) + '</strong></div>' : '') : '') +
     '<div class="total-row final"><span>Total</span><strong>' + money(invoice.total) + '</strong></div>' +
     '<section class="payment"><div class="payment-details"><div><b>Payment method</b> ' + escape(invoice.paymentMode) + '</div><div><b>Amount paid</b> ' + money(invoice.paid) + '</div><div><b>Balance due</b> ' + money(invoice.due) + '</div></div><div class="stamp">' + status + '</div></section>' +
     '<p class="thanks">Thank you for shopping with Avani Suto.</p><svg class="footer-wave" viewBox="0 0 600 110" preserveAspectRatio="none" aria-hidden="true"><path fill="#e3e8eb" d="M0 45C125 21 208 22 317 44c112 23 191 27 283-18v84H0Z"/><path fill="#102f50" d="M0 81c123-45 262-53 388-38 84 10 149 1 212-43v110H0Z"/></svg></main></body></html>';

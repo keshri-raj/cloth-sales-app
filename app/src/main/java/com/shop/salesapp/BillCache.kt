@@ -57,7 +57,10 @@ object BillCache {
                     paid = row.optInt("paid", if (row.optString("paymentMode") == "Credit") 0 else row.optInt("total")),
                     due = row.optInt("due", if (row.optString("paymentMode") == "Credit") row.optInt("total") else 0),
                     isVoided = row.optBoolean("isVoided", false),
-                    items = items
+                    items = items,
+                    subtotal = row.optInt("subtotal"),
+                    discount = row.optInt("discount"),
+                    miscellaneousExtra = row.optInt("miscellaneousExtra")
                     ).takeIf { it.isComplete() }
                 }
             }
@@ -94,6 +97,9 @@ object BillCache {
                     .put("due", bill.due)
                     .put("isVoided", bill.isVoided)
                     .put("pdfUrl", bill.pdfUrl)
+                    .put("subtotal", bill.subtotal)
+                    .put("discount", bill.discount)
+                    .put("miscellaneousExtra", bill.miscellaneousExtra)
                     .put("items", itemRows)
             )
         }
