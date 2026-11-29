@@ -77,7 +77,7 @@ import com.shop.salesapp.ui.theme.tr
 import java.math.BigInteger
 import java.util.Locale
 
-private enum class CatalogFilter { All, LabelPending, OutOfStock, LowStock, Attached }
+private enum class CatalogFilter { All, Available, OutOfStock, LowStock }
 
 /** Stock threshold below which a product is considered "Low Stock". */
 private const val LOW_STOCK_THRESHOLD = 5.0
@@ -184,17 +184,16 @@ fun CatalogScreen(
     }.sortedWith(alphabeticalProducts)
     val visibleProducts = when (selectedFilter) {
         CatalogFilter.All -> matchingProducts
-        CatalogFilter.LabelPending -> matchingProducts.filter { it.sku !in printedQrSkus }
+        CatalogFilter.Available -> matchingProducts.filter { it.stock > 0.0 }
         CatalogFilter.OutOfStock -> matchingProducts.filter { it.stock <= 0.0 }
         CatalogFilter.LowStock -> matchingProducts.filter { it.stock > 0.0 && it.stock <= LOW_STOCK_THRESHOLD }
-        CatalogFilter.Attached -> matchingProducts.filter { it.sku in printedQrSkus }
     }
     val selectedProducts = products.filter { it.sku in selectedSkus && it.available }.sortedWith(alphabeticalProducts)
     val selectedLabelCount = selectedProducts.sumOf { labelCopies[it.sku] ?: 1 }
     val pendingLabels = matchingProducts.count { it.sku !in printedQrSkus }
+    val availableCount = matchingProducts.count { it.stock > 0.0 }
     val outOfStockCount = matchingProducts.count { it.stock <= 0.0 }
     val lowStockCount = matchingProducts.count { it.stock > 0.0 && it.stock <= LOW_STOCK_THRESHOLD }
-    val attachedCount = matchingProducts.count { it.sku in printedQrSkus }
     val pendingRequests = requests.count { it.status.equals("PENDING", ignoreCase = true) }
     val pendingRestockRequests = restockRequests.count { it.status.equals("PENDING", ignoreCase = true) }
     val unavailableProducts = products.filterNot { it.available }.filter {
@@ -236,10 +235,9 @@ fun CatalogScreen(
             horizontalArrangement = Arrangement.spacedBy(7.dp)
         ) {
             CatalogFilterChip(tr("All", "सभी"), selectedFilter == CatalogFilter.All) { selectedFilter = CatalogFilter.All }
-            CatalogFilterChip("${tr("Label pending", "लेबल बाकी")} $pendingLabels", selectedFilter == CatalogFilter.LabelPending) { selectedFilter = CatalogFilter.LabelPending }
+            CatalogFilterChip("${tr("Available", "उपलब्ध")} $availableCount", selectedFilter == CatalogFilter.Available) { selectedFilter = CatalogFilter.Available }
             CatalogFilterChip("${tr("Out of stock", "स्टॉक ख़त्म")} $outOfStockCount", selectedFilter == CatalogFilter.OutOfStock, alertColor = outOfStockCount > 0) { selectedFilter = CatalogFilter.OutOfStock }
             CatalogFilterChip("${tr("Low stock", "कम स्टॉक")} $lowStockCount", selectedFilter == CatalogFilter.LowStock, alertColor = lowStockCount > 0) { selectedFilter = CatalogFilter.LowStock }
-            CatalogFilterChip("${tr("Attached", "लगा हुआ")} $attachedCount", selectedFilter == CatalogFilter.Attached) { selectedFilter = CatalogFilter.Attached }
         }
         Spacer(Modifier.height(8.dp))
 
@@ -338,10 +336,9 @@ fun CatalogScreen(
                     when {
                         !live -> tr("Connect to Shop to load the catalogue.", "कैटलॉग लोड करने के लिए Shop से जुड़ें।")
                         query.isNotBlank() -> tr("No clothes match this search.", "इस खोज से कोई कपड़ा नहीं मिला।")
-                        selectedFilter == CatalogFilter.LabelPending -> tr("All available labels are attached.", "सभी उपलब्ध लेबल लग चुके हैं।")
+                        selectedFilter == CatalogFilter.Available -> tr("No in-stock clothes.", "स्टॉक में कपड़े नहीं हैं।")
                         selectedFilter == CatalogFilter.OutOfStock -> tr("No out-of-stock clothes.", "स्टॉक ख़त्म वाला कोई कपड़ा नहीं है।")
                         selectedFilter == CatalogFilter.LowStock -> tr("No low-stock clothes. All items are well stocked.", "कम स्टॉक वाला कोई कपड़ा नहीं है।")
-                        selectedFilter == CatalogFilter.Attached -> tr("No attached labels yet.", "अभी कोई लेबल नहीं लगा है।")
                         else -> tr("No available clothes found.", "कोई उपलब्ध कपड़ा नहीं मिला।")
                     },
                     color = Muted,
@@ -475,6 +472,10 @@ private fun CatalogProductRow(
     val price = "₹${product.price} / ${if (priceUnit == "PIECE") "pc" else unitShort(priceUnit)}"
     val stockUnit = product.quantityUnit()
     val stockAmount = "${formatQuantity(product.stock)}${if (stockUnit == "PIECE") "" else " ${unitShort(stockUnit)}"}"
+    val stockStatus = when {
+        product.stock <= 0.0 -> tr("Out of stock", "स्टॉक ख़त्म")
+        else -> tr("in stock", "स्टॉक में")
+    }
     val rowColor = if (selectionMode && selected) Color(0xFFFFF7E4) else Color.White
     val rowBorder = if (selectionMode && selected) Color(0xFFF0D49B) else Color(0xFFE1E7EE)
     val isOutOfStock = product.stock <= 0.0
@@ -512,26 +513,6 @@ private fun CatalogProductRow(
                     ) {
                         Box(Modifier.size(thumbSize).clip(RoundedCornerShape(dpSize(12f)))) {
                             BillClothThumbnail(product, imageLoader, Modifier.fillMaxSize())
-                        }
-                        // Keep this slot even for normal-stock items so every card aligns.
-                        Box(Modifier.fillMaxWidth().height(dpSize(20f)), contentAlignment = Alignment.TopCenter) {
-                            if (isOutOfStock || isLowStock) {
-                                Surface(
-                                    shape = RoundedCornerShape(dpSize(6f)),
-                                    color = if (isOutOfStock) Color(0xFFFFEDEB) else Color(0xFFFFF3CD)
-                                ) {
-                                    Text(
-                                        if (isOutOfStock) tr("Out of stock", "स्टॉक ख़त्म") else tr("Low stock", "कम स्टॉक"),
-                                        modifier = Modifier.padding(horizontal = dpSize(5f), vertical = dpSize(1f)),
-                                        color = if (isOutOfStock) Color(0xFFAD352E) else Color(0xFF7A5100),
-                                        fontSize = spSize(8f),
-                                        lineHeight = spSize(14f),
-                                        fontWeight = FontWeight.Bold,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                }
-                            }
                         }
                     }
 
@@ -596,8 +577,12 @@ private fun CatalogProductRow(
                                     textAlign = TextAlign.End
                                 )
                                 Text(
-                                    tr("in stock", "स्टॉक में"),
-                                    color = Muted,
+                                    stockStatus,
+                                    color = when {
+                                        isOutOfStock -> Color(0xFFAD352E)
+                                        isLowStock -> Color(0xFF8A6300)
+                                        else -> Muted
+                                    },
                                     fontSize = spSize(11f),
                                     lineHeight = spSize(14f),
                                     maxLines = 1

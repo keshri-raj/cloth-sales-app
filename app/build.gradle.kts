@@ -25,8 +25,8 @@ android {
         applicationId = "com.avanisuto.shop"
         minSdk = 26
         targetSdk = 36
-        versionCode = 7
-        versionName = "1.0.0"
+        versionCode = 8
+        versionName = "1.0.1"
         buildConfigField("String", "SHOP_API_BASE_URL", configLiteral("shop.api.baseUrl"))
         buildConfigField("String", "GOOGLE_SERVER_CLIENT_ID", configLiteral("google.server.clientId"))
     }
