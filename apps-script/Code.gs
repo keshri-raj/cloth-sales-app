@@ -264,7 +264,7 @@ function requestDeletion_(config, payload, userEmail) {
   const type = String(payload.type || '').trim().toUpperCase();
   const recordId = String(payload.recordId || '').trim();
   const reason = String(payload.reason || '').trim();
-  if (!['PAYMENT', 'BILL', 'PRODUCT', 'ORDER'].includes(type)) throw apiError_('Choose a payment, bill, product, or order request.', 400);
+  if (!['PAYMENT', 'BILL', 'PRODUCT', 'ORDER', 'RESTOCK'].includes(type)) throw apiError_('Choose a payment, bill, product, order, or restock request.', 400);
   if (!recordId || recordId.length > 120) throw apiError_('Choose the entry you want corrected.', 400);
   if (reason.length < 4 || reason.length > 500) throw apiError_('Enter a short reason for this request.', 400);
 
@@ -423,6 +423,12 @@ function applyDeletionRequest_(config, requestRow, columns) {
       throw apiError_('Only pending order requests can be cancelled.', 409);
     }
     matchingRows.forEach(function (item) { sheet.getRange(item.rowNumber, columns.Status + 1).setValue('CANCELLED'); });
+  } else if (type === 'RESTOCK') {
+    const inventory = getTable_(config, 'Inventory');
+    const product = inventory.rows.find(function (item) { return String(item.SKU || '').trim() === recordId; });
+    if (!product) throw apiError_('That cloth was not found in Shop.', 404);
+    // Approval acknowledges the request. The administrator records actual stock
+    // received separately through addStockAdjustment_ so the quantity is audited.
   } else if (type === 'PRODUCT') {
     setProductAvailability_(config, { sku: recordId, available: false });
   } else {

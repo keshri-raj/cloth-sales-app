@@ -29,6 +29,7 @@ import androidx.compose.material.icons.rounded.Print
 import androidx.compose.material.icons.rounded.QrCode2
 import androidx.compose.material.icons.rounded.Remove
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Warning
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -73,7 +74,10 @@ import com.shop.salesapp.ui.theme.StockBadgeBlue
 import com.shop.salesapp.ui.theme.Teal
 import com.shop.salesapp.ui.theme.tr
 
-private enum class CatalogFilter { All, LabelPending, OutOfStock, Attached }
+private enum class CatalogFilter { All, LabelPending, OutOfStock, LowStock, Attached }
+
+/** Stock threshold below which a product is considered "Low Stock". */
+private const val LOW_STOCK_THRESHOLD = 5.0
 
 @Composable
 fun CatalogScreen(
@@ -87,20 +91,25 @@ fun CatalogScreen(
     onSync: () -> Unit,
     isAdministrator: Boolean,
     requests: List<DeletionRequest>,
+    restockRequests: List<DeletionRequest>,
     printedQrSkus: Set<String>,
     onQrPrintedChange: (List<Product>, Boolean) -> Unit,
     onRequestDeletion: (Product) -> Unit,
     onReviewRequest: (DeletionRequest, Boolean) -> Unit,
+    onReviewRestockRequest: (DeletionRequest, Boolean) -> Unit,
     onAvailabilityChange: (Product, Boolean) -> Unit,
     imageLoader: suspend (String) -> ByteArray?,
     onProductQr: (Product) -> Unit,
     onProductDetails: (Product) -> Unit,
     onPrintLabels: (List<Product>) -> Unit,
     onShareCatalog: () -> Unit,
+    onAddStock: (Product) -> Unit,
+    onRequestRestock: (Product) -> Unit,
     onBack: () -> Unit
 ) {
     var showUnavailable by remember { mutableStateOf(false) }
     var showRequests by remember { mutableStateOf(false) }
+    var showRestockRequests by remember { mutableStateOf(false) }
     var selectingForPrint by remember { mutableStateOf(false) }
     var selectedFilter by remember { mutableStateOf(CatalogFilter.All) }
     val selectedSkus = remember { mutableStateListOf<String>() }
@@ -113,14 +122,17 @@ fun CatalogScreen(
         CatalogFilter.All -> matchingProducts
         CatalogFilter.LabelPending -> matchingProducts.filter { it.sku !in printedQrSkus }
         CatalogFilter.OutOfStock -> matchingProducts.filter { it.stock <= 0.0 }
+        CatalogFilter.LowStock -> matchingProducts.filter { it.stock > 0.0 && it.stock <= LOW_STOCK_THRESHOLD }
         CatalogFilter.Attached -> matchingProducts.filter { it.sku in printedQrSkus }
     }
     val selectedProducts = products.filter { it.sku in selectedSkus && it.available }.sortedWith(alphabeticalProducts)
     val selectedLabelCount = selectedProducts.sumOf { labelCopies[it.sku] ?: 1 }
     val pendingLabels = matchingProducts.count { it.sku !in printedQrSkus }
     val outOfStockCount = matchingProducts.count { it.stock <= 0.0 }
+    val lowStockCount = matchingProducts.count { it.stock > 0.0 && it.stock <= LOW_STOCK_THRESHOLD }
     val attachedCount = matchingProducts.count { it.sku in printedQrSkus }
     val pendingRequests = requests.count { it.status.equals("PENDING", ignoreCase = true) }
+    val pendingRestockRequests = restockRequests.count { it.status.equals("PENDING", ignoreCase = true) }
     val unavailableProducts = products.filterNot { it.available }.filter {
         query.isBlank() || it.name.contains(query, ignoreCase = true) || it.sku.contains(query, ignoreCase = true)
     }.sortedWith(alphabeticalProducts)
@@ -161,7 +173,8 @@ fun CatalogScreen(
         ) {
             CatalogFilterChip(tr("All", "सभी"), selectedFilter == CatalogFilter.All) { selectedFilter = CatalogFilter.All }
             CatalogFilterChip("${tr("Label pending", "लेबल बाकी")} $pendingLabels", selectedFilter == CatalogFilter.LabelPending) { selectedFilter = CatalogFilter.LabelPending }
-            CatalogFilterChip("${tr("Out of stock", "स्टॉक ख़त्म")} $outOfStockCount", selectedFilter == CatalogFilter.OutOfStock) { selectedFilter = CatalogFilter.OutOfStock }
+            CatalogFilterChip("${tr("Out of stock", "स्टॉक ख़त्म")} $outOfStockCount", selectedFilter == CatalogFilter.OutOfStock, alertColor = outOfStockCount > 0) { selectedFilter = CatalogFilter.OutOfStock }
+            CatalogFilterChip("${tr("Low stock", "कम स्टॉक")} $lowStockCount", selectedFilter == CatalogFilter.LowStock, alertColor = lowStockCount > 0) { selectedFilter = CatalogFilter.LowStock }
             CatalogFilterChip("${tr("Attached", "लगा हुआ")} $attachedCount", selectedFilter == CatalogFilter.Attached) { selectedFilter = CatalogFilter.Attached }
         }
         Spacer(Modifier.height(8.dp))
@@ -240,6 +253,7 @@ fun CatalogScreen(
                     selected = product.sku in selectedSkus,
                     labelCopies = labelCopies[product.sku] ?: 1,
                     labelPrinted = product.sku in printedQrSkus,
+                    isAdministrator = isAdministrator,
                     onLabelCopiesChange = { labelCopies[product.sku] = it },
                     onToggleSelection = {
                         if (product.sku in selectedSkus) {
@@ -251,7 +265,9 @@ fun CatalogScreen(
                         }
                     },
                     onDetails = { onProductDetails(product) },
-                    onShowQr = { onProductQr(product) }
+                    onShowQr = { onProductQr(product) },
+                    onAddStock = { onAddStock(product) },
+                    onRequestRestock = { onRequestRestock(product) }
                 )
             }
             if (visibleProducts.isEmpty()) item {
@@ -261,6 +277,7 @@ fun CatalogScreen(
                         query.isNotBlank() -> tr("No clothes match this search.", "इस खोज से कोई कपड़ा नहीं मिला।")
                         selectedFilter == CatalogFilter.LabelPending -> tr("All available labels are attached.", "सभी उपलब्ध लेबल लग चुके हैं।")
                         selectedFilter == CatalogFilter.OutOfStock -> tr("No out-of-stock clothes.", "स्टॉक ख़त्म वाला कोई कपड़ा नहीं है।")
+                        selectedFilter == CatalogFilter.LowStock -> tr("No low-stock clothes. All items are well stocked.", "कम स्टॉक वाला कोई कपड़ा नहीं है।")
                         selectedFilter == CatalogFilter.Attached -> tr("No attached labels yet.", "अभी कोई लेबल नहीं लगा है।")
                         else -> tr("No available clothes found.", "कोई उपलब्ध कपड़ा नहीं मिला।")
                     },
@@ -291,7 +308,33 @@ fun CatalogScreen(
                     }
                 }
             }
+            // Restock requests section (admin only)
+            if (isAdministrator && restockRequests.isNotEmpty()) item {
+                Spacer(Modifier.height(8.dp))
+                Surface(
+                    modifier = Modifier.fillMaxWidth().clickable { showRestockRequests = !showRestockRequests },
+                    shape = RoundedCornerShape(15.dp),
+                    color = Color(0xFFFFFBF0),
+                    border = BorderStroke(1.dp, Color(0xFFE8D090))
+                ) {
+                    Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Rounded.Warning, contentDescription = null, tint = Color(0xFFB27A00), modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text(tr("Restock requests", "री-स्टॉक अनुरोध"), color = Ink, fontSize = 14.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                        Surface(shape = CircleShape, color = Color(0xFFFDE8B0)) {
+                            Text(pendingRestockRequests.toString(), modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp), color = Color(0xFF7A5100), fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        }
+                        Icon(Icons.Rounded.KeyboardArrowDown, contentDescription = if (showRestockRequests) tr("Hide", "छिपाएँ") else tr("Show", "दिखाएँ"), tint = Muted)
+                    }
+                }
+                if (showRestockRequests) {
+                    Spacer(Modifier.height(8.dp))
+                    AdminDeletionRequestsSection("RESTOCK", restockRequests, onReviewRestockRequest)
+                }
+            }
+            // Deletion requests section (admin only)
             if (isAdministrator) item {
+                Spacer(Modifier.height(8.dp))
                 Surface(
                     modifier = Modifier.fillMaxWidth().clickable { showRequests = !showRequests },
                     shape = RoundedCornerShape(15.dp),
@@ -316,17 +359,32 @@ fun CatalogScreen(
 }
 
 @Composable
-private fun CatalogFilterChip(label: String, selected: Boolean, onClick: () -> Unit) {
+private fun CatalogFilterChip(label: String, selected: Boolean, alertColor: Boolean = false, onClick: () -> Unit) {
+    val bgColor = when {
+        selected -> Color(0xFF173B60)
+        alertColor -> Color(0xFFFFF3CD)
+        else -> Color.White
+    }
+    val textColor = when {
+        selected -> Color.White
+        alertColor -> Color(0xFF7A5100)
+        else -> Color(0xFF31465D)
+    }
+    val borderColor = when {
+        selected -> null
+        alertColor -> Color(0xFFE8D090)
+        else -> Color(0xFFD9E0E8)
+    }
     Surface(
         modifier = Modifier.clickable(onClick = onClick),
         shape = CircleShape,
-        color = if (selected) Color(0xFF173B60) else Color.White,
-        border = if (selected) null else BorderStroke(1.dp, Color(0xFFD9E0E8))
+        color = bgColor,
+        border = if (borderColor != null) BorderStroke(1.dp, borderColor) else null
     ) {
         Text(
             label,
             modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
-            color = if (selected) Color.White else Color(0xFF31465D),
+            color = textColor,
             fontSize = 12.sp,
             fontWeight = FontWeight.SemiBold,
             maxLines = 1
@@ -342,10 +400,13 @@ private fun CatalogProductRow(
     selected: Boolean,
     labelCopies: Int,
     labelPrinted: Boolean,
+    isAdministrator: Boolean,
     onLabelCopiesChange: (Int) -> Unit,
     onToggleSelection: () -> Unit,
     onDetails: () -> Unit,
-    onShowQr: () -> Unit
+    onShowQr: () -> Unit,
+    onAddStock: () -> Unit,
+    onRequestRestock: () -> Unit
 ) {
     val qrBitmap = remember(product.sku) { createQrBitmap(product.sku).asImageBitmap() }
     val priceUnit = product.priceUnit()
@@ -353,6 +414,10 @@ private fun CatalogProductRow(
     val stockUnit = product.quantityUnit()
     val rowColor = if (selectionMode && selected) Color(0xFFFFF7E4) else Color.White
     val rowBorder = if (selectionMode && selected) Color(0xFFF0D49B) else Color(0xFFE1E7EE)
+
+    // Determine stock level state
+    val isOutOfStock = product.stock <= 0.0
+    val isLowStock = product.stock > 0.0 && product.stock <= LOW_STOCK_THRESHOLD
 
     Column {
         Surface(
@@ -388,18 +453,59 @@ private fun CatalogProductRow(
                                 overflow = TextOverflow.Ellipsis
                             )
                         }
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.Bottom) {
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.Bottom) {
                             Text(price, color = Ink, fontSize = 20.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-                            Text(
-                                tr("${formatQuantity(product.stock)}${if (stockUnit == "PIECE") "" else " ${unitShort(stockUnit)}"} in stock", "स्टॉक में ${formatQuantity(product.stock)}${if (stockUnit == "PIECE") "" else " ${unitShort(stockUnit)}"}"),
-                                color = if (product.stock <= 0.0) Color(0xFFAD352E) else Ink,
-                                fontSize = 13.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                textAlign = TextAlign.End,
-                                modifier = Modifier.weight(1f)
-                            )
+                            Column(horizontalAlignment = Alignment.End) {
+                                Text(
+                                    tr("${formatQuantity(product.stock)}${if (stockUnit == "PIECE") "" else " ${unitShort(stockUnit)}"} in stock", "स्टॉक में ${formatQuantity(product.stock)}${if (stockUnit == "PIECE") "" else " ${unitShort(stockUnit)}"}"),
+                                    color = when {
+                                        isOutOfStock -> Color(0xFFAD352E)
+                                        isLowStock -> Color(0xFF8A6300)
+                                        else -> Ink
+                                    },
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    textAlign = TextAlign.End
+                                )
+                                // Low stock / out-of-stock badge
+                                if (isOutOfStock || isLowStock) {
+                                    Surface(
+                                        shape = RoundedCornerShape(6.dp),
+                                        color = if (isOutOfStock) Color(0xFFFFEDEB) else Color(0xFFFFF3CD)
+                                    ) {
+                                        Text(
+                                            if (isOutOfStock) tr("Out of stock", "स्टॉक ख़त्म") else tr("Low stock", "कम स्टॉक"),
+                                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
+                                            color = if (isOutOfStock) Color(0xFFAD352E) else Color(0xFF7A5100),
+                                            fontSize = 10.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            maxLines = 1
+                                        )
+                                    }
+                                }
+                                // Quick restock button for admin (only when not in label selection mode)
+                                if (!selectionMode && isAdministrator && (isOutOfStock || isLowStock)) {
+                                    TextButton(
+                                        onClick = onAddStock,
+                                        contentPadding = PaddingValues(horizontal = 4.dp, vertical = 2.dp)
+                                    ) {
+                                        Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(14.dp))
+                                        Spacer(Modifier.width(2.dp))
+                                        Text(tr("Add stock", "स्टॉक जोड़ें"), fontSize = 12.sp)
+                                    }
+                                }
+                                // Request restock for salespersons (only when not in label selection mode)
+                                if (!selectionMode && !isAdministrator && (isOutOfStock || isLowStock)) {
+                                    TextButton(
+                                        onClick = onRequestRestock,
+                                        contentPadding = PaddingValues(horizontal = 4.dp, vertical = 2.dp)
+                                    ) {
+                                        Text(tr("Request restock", "री-स्टॉक माँगें"), fontSize = 11.sp, color = Color(0xFF7A5100))
+                                    }
+                                }
+                            }
                         }
                     }
                     Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(3.dp)) {
@@ -450,4 +556,3 @@ private fun CatalogProductRow(
         Spacer(Modifier.height(8.dp))
     }
 }
-

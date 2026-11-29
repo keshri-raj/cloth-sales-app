@@ -153,6 +153,7 @@ fun AdminDeletionRequestsSection(
                 "PAYMENT" -> tr("Payment correction requests", "भुगतान सुधार अनुरोध")
                 "BILL" -> tr("Bill cancellation requests", "बिल रद्द करने के अनुरोध")
                 "ORDER" -> tr("Order cancellation requests", "ऑर्डर रद्द करने के अनुरोध")
+                "RESTOCK" -> tr("Restock requests", "री-स्टॉक अनुरोध")
                 else -> tr("Cloth removal requests", "कपड़ा हटाने के अनुरोध")
             },
             fontSize = 18.sp, fontWeight = FontWeight.Bold, color = Ink

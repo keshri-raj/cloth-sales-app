@@ -269,6 +269,7 @@ internal fun SalesApp(operationScope: CoroutineScope) {
     val paymentDeletionRequests = remember { mutableStateListOf<DeletionRequest>() }
     val billDeletionRequests = remember { mutableStateListOf<DeletionRequest>() }
     val productDeletionRequests = remember { mutableStateListOf<DeletionRequest>() }
+    val restockRequests = remember { mutableStateListOf<DeletionRequest>() }
     val orderCancellationRequests = remember { mutableStateListOf<DeletionRequest>() }
     val isAdministrator = userRole == "ADMIN"
     var latestPdfUrl by remember { mutableStateOf("") }
@@ -1051,6 +1052,7 @@ internal fun SalesApp(operationScope: CoroutineScope) {
                         "PAYMENT" -> paymentDeletionRequests
                         "BILL" -> billDeletionRequests
                         "ORDER" -> orderCancellationRequests
+                        "RESTOCK" -> restockRequests
                         else -> productDeletionRequests
                     }
                     target.clear()
@@ -1092,6 +1094,8 @@ internal fun SalesApp(operationScope: CoroutineScope) {
                 pendingDeletionTarget = null
                 message = if (target.type == "BILL" || target.type == "ORDER") {
                     "Cancellation request sent to the administrator."
+                } else if (target.type == "RESTOCK") {
+                    "Restock request sent to the administrator."
                 } else {
                     "Deletion request sent to the administrator."
                 }
@@ -1115,7 +1119,7 @@ internal fun SalesApp(operationScope: CoroutineScope) {
         operationScope.launch {
             runCatchingCancellable {
                 withContext(Dispatchers.IO) { api.reviewDeletionRequest(token, request.id, approve) }
-                if (approve && type != "PRODUCT") {
+                if (approve && type != "PRODUCT" && type != "RESTOCK") {
                     val (freshBills, freshPayments) = withContext(Dispatchers.IO) {
                         api.bills(token, "") to api.payments(token)
                     }
@@ -1144,7 +1148,11 @@ internal fun SalesApp(operationScope: CoroutineScope) {
                     }
                 }
             }.onSuccess {
-                message = if (approve) "Request approved. Shop records were updated." else "Request rejected."
+                message = when {
+                    !approve -> "Request rejected."
+                    type == "RESTOCK" -> "Restock request approved. Add the received quantity with Add stock to update inventory."
+                    else -> "Request approved. Shop records were updated."
+                }
                 refreshDeletionRequests(type)
                 if (approve && type == "PRODUCT") syncProductsFromShop(showSuccess = false)
             }.onFailure { message = it.message ?: "Could not review this request." }
@@ -1223,14 +1231,26 @@ internal fun SalesApp(operationScope: CoroutineScope) {
                 products.clear()
                 products.addAll(ProductCache.merge(emptyList(), fresh))
                 ProductCache.save(context, products)
-                selectedCatalogProduct = products.firstOrNull { it.sku == product.sku }
-                message = "Stock added to Shop."
+                val updatedProduct = products.firstOrNull { it.sku == product.sku }
+                selectedCatalogProduct = updatedProduct
+                val newStock = updatedProduct?.stock ?: (product.stock + quantity)
+                message = "${product.name}: stock updated to ${formatQuantity(newStock)}."
                 onComplete(true)
             }.onFailure { error ->
                 message = error.message ?: "Could not add cloth stock."
                 onComplete(false)
             }
         }
+    }
+
+    fun requestRestockForCloth(product: Product) {
+        val token = idToken
+        if (token == null || !api.isConfigured) {
+            message = "Sign in to Shop before requesting a restock."
+            return
+        }
+        deletionReason = if (salesAppHindi.value) "स्टॉक कम हो रहा है" else "Running low on stock"
+        pendingDeletionTarget = DeletionTarget("RESTOCK", product.sku, "${product.name} · ₹${product.price}")
     }
 
     LaunchedEffect(idToken, api.isConfigured) {
@@ -1270,16 +1290,24 @@ internal fun SalesApp(operationScope: CoroutineScope) {
         }
         val token = idToken ?: return@LaunchedEffect
         while (true) {
-            runCatchingCancellable { withContext(Dispatchers.IO) { api.deletionRequests(token, type) } }
-                .onSuccess { requests ->
-                    val target = when (type) {
-                        "PAYMENT" -> paymentDeletionRequests
-                        "BILL" -> billDeletionRequests
-                        else -> productDeletionRequests
-                    }
-                    target.clear()
-                    target.addAll(requests)
+            runCatchingCancellable {
+                withContext(Dispatchers.IO) {
+                    api.deletionRequests(token, type) to
+                        (if (type == "PRODUCT") api.deletionRequests(token, "RESTOCK") else emptyList())
                 }
+            }.onSuccess { (requests, restock) ->
+                val target = when (type) {
+                    "PAYMENT" -> paymentDeletionRequests
+                    "BILL" -> billDeletionRequests
+                    else -> productDeletionRequests
+                }
+                target.clear()
+                target.addAll(requests)
+                if (type == "PRODUCT") {
+                    restockRequests.clear()
+                    restockRequests.addAll(restock)
+                }
+            }
             delay(30_000)
         }
     }
@@ -2275,10 +2303,12 @@ internal fun SalesApp(operationScope: CoroutineScope) {
                     onSync = { syncProductsFromShop() },
                     isAdministrator = isAdministrator,
                     requests = productDeletionRequests,
+                    restockRequests = restockRequests,
                     printedQrSkus = printedQrSkus,
                     onQrPrintedChange = ::setQrLabelsPrinted,
                     onRequestDeletion = { product -> requestEntryDeletion("PRODUCT", product.sku, product.name) },
                     onReviewRequest = { request, approve -> reviewEntryDeletionRequest("PRODUCT", request, approve) },
+                    onReviewRestockRequest = { request, approve -> reviewEntryDeletionRequest("RESTOCK", request, approve) },
                     onAvailabilityChange = { product, available -> setClothAvailability(product, available) },
                     imageLoader = { id ->
                         val token = idToken ?: return@CatalogScreen null
@@ -2291,8 +2321,14 @@ internal fun SalesApp(operationScope: CoroutineScope) {
                     },
                     onPrintLabels = ::shareQrLabelPdf,
                     onShareCatalog = { shareCatalogPdf() },
+                    onAddStock = { product ->
+                        selectedCatalogProduct = product
+                        navigateTo(Screen.ProductDetail)
+                    },
+                    onRequestRestock = { product -> requestRestockForCloth(product) },
                     onBack = { navigateBack() }
                 )
+
                 Screen.ProductDetail -> selectedCatalogProduct?.let { product ->
                     ProductDetailScreen(
                         padding = insets,

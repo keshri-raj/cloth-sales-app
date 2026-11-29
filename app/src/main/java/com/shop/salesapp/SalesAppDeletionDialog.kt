@@ -33,6 +33,7 @@ internal fun SalesAppDeletionDialog(
                 Text(when (it.type) {
                     "BILL" -> tr("Request bill cancellation", "बिल रद्द करने का अनुरोध")
                     "ORDER" -> tr("Request order cancellation", "ऑर्डर रद्द करने का अनुरोध")
+                    "RESTOCK" -> tr("Request restock", "री-स्टॉक का अनुरोध")
                     else -> tr("Request deletion", "हटाने का अनुरोध")
                 })
             },
@@ -41,6 +42,7 @@ internal fun SalesAppDeletionDialog(
                     Text(it.summary, color = Ink, fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold)
                     Text(
                         if (it.type == "BILL" || it.type == "ORDER") tr("The administrator will review this cancellation.", "प्रशासक इस रद्दीकरण की समीक्षा करेंगे।")
+                        else if (it.type == "RESTOCK") tr("The administrator will review this restock request and add stock when available.", "मैनेजर इस री-स्टॉक अनुरोध की समीक्षा करेंगे।")
                         else tr("The administrator will review this request.", "मैनेजर इस अनुरोध की समीक्षा करेंगे।"),
                         color = Muted
                     )
