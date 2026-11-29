@@ -54,13 +54,16 @@ fun CustomerDirectoryScreen(
     onCustomer: (ShopCustomer) -> Unit
 ) {
     val digits = CustomerCache.normalizePhone(query)
-    val results = when {
-        query.isBlank() -> customers.take(50)
+    val matchingCustomers = when {
+        query.isBlank() -> customers
         digits.isNotBlank() -> customers.filter {
             CustomerCache.normalizePhone(it.phone).contains(digits) || it.name.contains(query, ignoreCase = true)
         }
         else -> customers.filter { it.name.contains(query, ignoreCase = true) || it.phone.contains(query) }
     }
+    val results = matchingCustomers
+        .sortedWith(compareBy<ShopCustomer, String>(String.CASE_INSENSITIVE_ORDER) { it.name.trim() }.thenBy { it.phone })
+        .let { if (query.isBlank()) it.take(50) else it }
     LazyColumn(
         Modifier.fillMaxSize().padding(padding).padding(horizontal = 18.dp),
         contentPadding = PaddingValues(top = 14.dp, bottom = 22.dp),

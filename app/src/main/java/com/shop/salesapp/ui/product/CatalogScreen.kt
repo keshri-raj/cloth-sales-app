@@ -105,16 +105,17 @@ fun CatalogScreen(
     var selectedFilter by remember { mutableStateOf(CatalogFilter.All) }
     val selectedSkus = remember { mutableStateListOf<String>() }
     val labelCopies = remember { mutableStateMapOf<String, Int>() }
+    val alphabeticalProducts = compareBy<Product, String>(String.CASE_INSENSITIVE_ORDER) { it.name.trim() }.thenBy { it.sku }
     val matchingProducts = products.filter {
         it.available && (query.isBlank() || it.name.contains(query, ignoreCase = true) || it.sku.contains(query, ignoreCase = true))
-    }
+    }.sortedWith(alphabeticalProducts)
     val visibleProducts = when (selectedFilter) {
         CatalogFilter.All -> matchingProducts
         CatalogFilter.LabelPending -> matchingProducts.filter { it.sku !in printedQrSkus }
         CatalogFilter.OutOfStock -> matchingProducts.filter { it.stock <= 0.0 }
         CatalogFilter.Attached -> matchingProducts.filter { it.sku in printedQrSkus }
     }
-    val selectedProducts = products.filter { it.sku in selectedSkus && it.available }
+    val selectedProducts = products.filter { it.sku in selectedSkus && it.available }.sortedWith(alphabeticalProducts)
     val selectedLabelCount = selectedProducts.sumOf { labelCopies[it.sku] ?: 1 }
     val pendingLabels = matchingProducts.count { it.sku !in printedQrSkus }
     val outOfStockCount = matchingProducts.count { it.stock <= 0.0 }
@@ -122,7 +123,7 @@ fun CatalogScreen(
     val pendingRequests = requests.count { it.status.equals("PENDING", ignoreCase = true) }
     val unavailableProducts = products.filterNot { it.available }.filter {
         query.isBlank() || it.name.contains(query, ignoreCase = true) || it.sku.contains(query, ignoreCase = true)
-    }
+    }.sortedWith(alphabeticalProducts)
 
     fun selectUnprintedVisible() {
         selectedSkus.clear()

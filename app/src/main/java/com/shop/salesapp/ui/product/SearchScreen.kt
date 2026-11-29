@@ -92,9 +92,9 @@ fun SearchScreen(
 ) {
     var selectedProduct by remember { mutableStateOf<Product?>(null) }
     val keyboard = LocalSoftwareKeyboardController.current
-    val results = if (query.isBlank()) products else products.filter {
+    val results = (if (query.isBlank()) products else products.filter {
             it.name.contains(query, ignoreCase = true) || it.sku.contains(query, ignoreCase = true)
-    }
+    }).sortedWith(compareBy<Product, String>(String.CASE_INSENSITIVE_ORDER) { it.name.trim() }.thenBy { it.sku })
     Column(Modifier.fillMaxSize().padding(padding).padding(horizontal = 18.dp)) {
         Spacer(Modifier.height(14.dp))
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
