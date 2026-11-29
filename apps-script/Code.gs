@@ -1442,6 +1442,9 @@ function createInvoice_(config, payload, userEmail) {
   }
 
   ensurePaymentsSheet_(config);
+  // These are line-level fields; make sure the live Shop schema is ready before
+  // reading headers or reserving rows for a measured-price sale.
+  ensureColumns_(config, 'Sales Items', ['Status', 'Unit', 'Pricing Unit', 'Measure Quantity']);
   const tables = getTables_(config, ['Inventory', 'Customers', 'Sales Invoices', 'Sales Items', 'Payments']);
   const inventory = tables.Inventory;
   const customers = tables.Customers;
@@ -1476,6 +1479,14 @@ function createInvoice_(config, payload, userEmail) {
     const fractionalAllowed = fractionalQuantityEnabled_(product['Fractional Quantity']);
     const unit = productUnit_(product);
     const pricingUnit = normalizedPricingUnit_(product['Pricing Unit']) || unit;
+    const submittedUnit = String(item.unit || '').trim();
+    const submittedPricingUnit = normalizedPricingUnit_(item.pricingUnit);
+    if (submittedUnit && normalizedProductUnit_(submittedUnit, fractionalAllowed) !== unit) {
+      throw apiError_('The unit for ' + product['Product Name'] + ' changed. Refresh the catalog and add it again.', 409);
+    }
+    if (submittedPricingUnit && submittedPricingUnit !== pricingUnit) {
+      throw apiError_('The price unit for ' + product['Product Name'] + ' changed. Refresh the catalog and add it again.', 409);
+    }
     if (!Number.isFinite(quantity) || quantity < 0.001 || (!fractionalAllowed && !Number.isInteger(quantity)) || (fractionalAllowed && Math.abs(quantity * 1000 - Math.round(quantity * 1000)) > 0.000001)) {
       throw apiError_((fractionalAllowed ? 'Enter a valid quantity with up to three decimal places for ' : 'Enter a whole-number quantity for ') + product['Product Name'] + '.', 400);
     }
