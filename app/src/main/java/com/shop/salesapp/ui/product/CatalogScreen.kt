@@ -6,6 +6,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -50,6 +51,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.text.font.FontWeight
@@ -70,14 +72,74 @@ import com.shop.salesapp.ui.model.unitPriceHindi
 import com.shop.salesapp.ui.model.unitShort
 import com.shop.salesapp.ui.theme.Ink
 import com.shop.salesapp.ui.theme.Muted
-import com.shop.salesapp.ui.theme.StockBadgeBlue
 import com.shop.salesapp.ui.theme.Teal
 import com.shop.salesapp.ui.theme.tr
+import java.math.BigInteger
+import java.util.Locale
 
 private enum class CatalogFilter { All, LabelPending, OutOfStock, LowStock, Attached }
 
 /** Stock threshold below which a product is considered "Low Stock". */
 private const val LOW_STOCK_THRESHOLD = 5.0
+private val sizeNormalizationPattern = Regex("[\\s._-]+")
+private val naturalSizeTokenPattern = Regex("\\d+|\\D+")
+
+private val clothingSizeRanks = mapOf(
+    "xxs" to 0, "2xs" to 0, "extraextrasmall" to 0,
+    "xs" to 1, "xsmall" to 1, "extrasmall" to 1,
+    "s" to 2, "small" to 2,
+    "m" to 3, "medium" to 3,
+    "l" to 4, "large" to 4,
+    "xl" to 5, "xlarge" to 5, "1xl" to 5,
+    "xxl" to 6, "2xl" to 6,
+    "xxxl" to 7, "3xl" to 7,
+    "4xl" to 8, "5xl" to 9, "6xl" to 10
+)
+
+private fun compareProductSizes(first: String, second: String): Int {
+    val a = first.trim()
+    val b = second.trim()
+    if (a.isEmpty() || b.isEmpty()) return when {
+        a.isEmpty() && b.isEmpty() -> 0
+        a.isEmpty() -> 1
+        else -> -1
+    }
+
+    fun normalizedSize(value: String) = value.lowercase(Locale.ROOT)
+        .removePrefix("size")
+        .trim()
+        .replace(sizeNormalizationPattern, "")
+
+    val normalizedA = normalizedSize(a)
+    val normalizedB = normalizedSize(b)
+    val rankA = clothingSizeRanks[normalizedA]
+    val rankB = clothingSizeRanks[normalizedB]
+    if (rankA != null || rankB != null) {
+        if (rankA == null) return 1
+        if (rankB == null) return -1
+        if (rankA != rankB) return rankA.compareTo(rankB)
+    }
+
+    val numberA = normalizedA.toBigDecimalOrNull()
+    val numberB = normalizedB.toBigDecimalOrNull()
+    if (numberA != null && numberB != null) return numberA.compareTo(numberB)
+
+    val tokensA = naturalSizeTokenPattern.findAll(normalizedA).map { it.value }.toList()
+    val tokensB = naturalSizeTokenPattern.findAll(normalizedB).map { it.value }.toList()
+    for (index in 0 until minOf(tokensA.size, tokensB.size)) {
+        val tokenA = tokensA[index]
+        val tokenB = tokensB[index]
+        val tokenComparison = if (tokenA.first().isDigit() && tokenB.first().isDigit()) {
+            BigInteger(tokenA).compareTo(BigInteger(tokenB))
+        } else if (tokenA.first().isDigit() != tokenB.first().isDigit()) {
+            if (tokenA.first().isDigit()) -1 else 1
+        } else {
+            tokenA.compareTo(tokenB)
+        }
+        if (tokenComparison != 0) return tokenComparison
+    }
+    return tokensA.size.compareTo(tokensB.size)
+}
 
 @Composable
 fun CatalogScreen(
@@ -114,7 +176,9 @@ fun CatalogScreen(
     var selectedFilter by remember { mutableStateOf(CatalogFilter.All) }
     val selectedSkus = remember { mutableStateListOf<String>() }
     val labelCopies = remember { mutableStateMapOf<String, Int>() }
-    val alphabeticalProducts = compareBy<Product, String>(String.CASE_INSENSITIVE_ORDER) { it.name.trim() }.thenBy { it.sku }
+    val alphabeticalProducts = compareBy<Product, String>(String.CASE_INSENSITIVE_ORDER) { it.name.trim() }
+        .thenComparator { first, second -> compareProductSizes(first.sizeVariant, second.sizeVariant) }
+        .thenBy { it.sku }
     val matchingProducts = products.filter {
         it.available && (query.isBlank() || it.name.contains(query, ignoreCase = true) || it.sku.contains(query, ignoreCase = true))
     }.sortedWith(alphabeticalProducts)
@@ -252,7 +316,6 @@ fun CatalogScreen(
                     selectionMode = selectingForPrint,
                     selected = product.sku in selectedSkus,
                     labelCopies = labelCopies[product.sku] ?: 1,
-                    labelPrinted = product.sku in printedQrSkus,
                     isAdministrator = isAdministrator,
                     onLabelCopiesChange = { labelCopies[product.sku] = it },
                     onToggleSelection = {
@@ -399,7 +462,6 @@ private fun CatalogProductRow(
     selectionMode: Boolean,
     selected: Boolean,
     labelCopies: Int,
-    labelPrinted: Boolean,
     isAdministrator: Boolean,
     onLabelCopiesChange: (Int) -> Unit,
     onToggleSelection: () -> Unit,
@@ -410,149 +472,235 @@ private fun CatalogProductRow(
 ) {
     val qrBitmap = remember(product.sku) { createQrBitmap(product.sku).asImageBitmap() }
     val priceUnit = product.priceUnit()
-    val price = "₹${product.price}${if (priceUnit == "PIECE") "" else "/${unitShort(priceUnit)}"}"
+    val price = "₹${product.price} / ${if (priceUnit == "PIECE") "pc" else unitShort(priceUnit)}"
     val stockUnit = product.quantityUnit()
+    val stockAmount = "${formatQuantity(product.stock)}${if (stockUnit == "PIECE") "" else " ${unitShort(stockUnit)}"}"
     val rowColor = if (selectionMode && selected) Color(0xFFFFF7E4) else Color.White
     val rowBorder = if (selectionMode && selected) Color(0xFFF0D49B) else Color(0xFFE1E7EE)
-
-    // Determine stock level state
     val isOutOfStock = product.stock <= 0.0
     val isLowStock = product.stock > 0.0 && product.stock <= LOW_STOCK_THRESHOLD
+    BoxWithConstraints(Modifier.fillMaxWidth().padding(bottom = 10.dp)) {
+        // Every card dimension and text size shares one scale based on its actual width.
+        val scale = ((maxWidth.value / 360f) * 1.1f).coerceIn(0.85f, 1.45f)
+        fun dpSize(value: Float) = (value * scale).dp
+        fun spSize(value: Float) = (value * scale).sp
 
-    Column {
+        val thumbSize = dpSize(100f)
+        val actionWidth = dpSize(64f)
+        val qrSize = dpSize(54f)
+        val gap = dpSize(10f)
+        val padding = dpSize(10f)
+        val smallPhone = maxWidth < 390.dp
+
         Surface(
             modifier = Modifier.fillMaxWidth().clickable {
                 if (selectionMode) onToggleSelection() else onDetails()
             },
-            shape = RoundedCornerShape(15.dp),
+            shape = RoundedCornerShape(dpSize(18f)),
             color = rowColor,
-            border = BorderStroke(1.dp, rowBorder)
+            border = BorderStroke(dpSize(1f), rowBorder)
         ) {
-            Row(
-                Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 10.dp),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Box(Modifier.weight(1f).aspectRatio(1f)) {
-                    BillClothThumbnail(product, imageLoader, Modifier.fillMaxWidth().aspectRatio(1f))
-                }
-                Row(Modifier.weight(2f), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                            Text(product.name, color = Ink, fontSize = 19.sp, fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                            Text(product.sku, color = Muted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Column(Modifier.padding(padding)) {
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(gap),
+                    verticalAlignment = Alignment.Top
+                ) {
+                    Column(
+                        modifier = Modifier.width(thumbSize),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        Box(Modifier.size(thumbSize).clip(RoundedCornerShape(dpSize(12f)))) {
+                            BillClothThumbnail(product, imageLoader, Modifier.fillMaxSize())
                         }
-                        Surface(shape = CircleShape, color = StockBadgeBlue) {
+                        // Keep this slot even for normal-stock items so every card aligns.
+                        Box(Modifier.fillMaxWidth().height(dpSize(20f)), contentAlignment = Alignment.TopCenter) {
+                            if (isOutOfStock || isLowStock) {
+                                Surface(
+                                    shape = RoundedCornerShape(dpSize(6f)),
+                                    color = if (isOutOfStock) Color(0xFFFFEDEB) else Color(0xFFFFF3CD)
+                                ) {
+                                    Text(
+                                        if (isOutOfStock) tr("Out of stock", "स्टॉक ख़त्म") else tr("Low stock", "कम स्टॉक"),
+                                        modifier = Modifier.padding(horizontal = dpSize(5f), vertical = dpSize(1f)),
+                                        color = if (isOutOfStock) Color(0xFFAD352E) else Color(0xFF7A5100),
+                                        fontSize = spSize(8f),
+                                        lineHeight = spSize(14f),
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.Center
+                    ) {
+                        Text(
+                            product.name,
+                            color = Ink,
+                            fontSize = spSize(if (smallPhone) 18f else 20f),
+                            lineHeight = spSize(if (smallPhone) 22f else 24f),
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            product.sku,
+                            color = Muted,
+                            fontSize = spSize(if (smallPhone) 13f else 14f),
+                            lineHeight = spSize(17f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            product.sizeVariant.ifBlank { tr("One size", "एक साइज़") },
+                            color = Muted,
+                            fontSize = spSize(if (smallPhone) 15f else 18f),
+                            lineHeight = spSize(20f),
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Row(
+                            Modifier.fillMaxWidth().padding(top = dpSize(3f)),
+                            horizontalArrangement = Arrangement.spacedBy(dpSize(5f)),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
                             Text(
-                                product.sizeVariant.ifBlank { tr("One size", "एक साइज़") },
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-                                color = Ink,
-                                fontSize = 13.sp,
-                                fontWeight = FontWeight.SemiBold,
+                                price,
+                                color = Color(0xFFC94A13),
+                                fontSize = spSize(if (smallPhone) 18f else 20f),
+                                lineHeight = spSize(24f),
+                                fontWeight = FontWeight.ExtraBold,
                                 maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
                             )
-                        }
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.Bottom) {
-                            Text(price, color = Ink, fontSize = 20.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
                             Column(horizontalAlignment = Alignment.End) {
                                 Text(
-                                    tr("${formatQuantity(product.stock)}${if (stockUnit == "PIECE") "" else " ${unitShort(stockUnit)}"} in stock", "स्टॉक में ${formatQuantity(product.stock)}${if (stockUnit == "PIECE") "" else " ${unitShort(stockUnit)}"}"),
+                                    stockAmount,
                                     color = when {
                                         isOutOfStock -> Color(0xFFAD352E)
                                         isLowStock -> Color(0xFF8A6300)
-                                        else -> Ink
+                                        else -> Color(0xFF173B60)
                                     },
-                                    fontSize = 13.sp,
-                                    fontWeight = FontWeight.SemiBold,
+                                    fontSize = spSize(if (smallPhone) 16f else 18f),
+                                    lineHeight = spSize(21f),
+                                    fontWeight = FontWeight.ExtraBold,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                     textAlign = TextAlign.End
                                 )
-                                // Low stock / out-of-stock badge
-                                if (isOutOfStock || isLowStock) {
-                                    Surface(
-                                        shape = RoundedCornerShape(6.dp),
-                                        color = if (isOutOfStock) Color(0xFFFFEDEB) else Color(0xFFFFF3CD)
-                                    ) {
-                                        Text(
-                                            if (isOutOfStock) tr("Out of stock", "स्टॉक ख़त्म") else tr("Low stock", "कम स्टॉक"),
-                                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
-                                            color = if (isOutOfStock) Color(0xFFAD352E) else Color(0xFF7A5100),
-                                            fontSize = 10.sp,
-                                            fontWeight = FontWeight.Bold,
-                                            maxLines = 1
-                                        )
-                                    }
-                                }
-                                // Quick restock button for admin (only when not in label selection mode)
-                                if (!selectionMode && isAdministrator && (isOutOfStock || isLowStock)) {
-                                    TextButton(
-                                        onClick = onAddStock,
-                                        contentPadding = PaddingValues(horizontal = 4.dp, vertical = 2.dp)
-                                    ) {
-                                        Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(14.dp))
-                                        Spacer(Modifier.width(2.dp))
-                                        Text(tr("Add stock", "स्टॉक जोड़ें"), fontSize = 12.sp)
-                                    }
-                                }
-                                // Request restock for salespersons (only when not in label selection mode)
-                                if (!selectionMode && !isAdministrator && (isOutOfStock || isLowStock)) {
-                                    TextButton(
-                                        onClick = onRequestRestock,
-                                        contentPadding = PaddingValues(horizontal = 4.dp, vertical = 2.dp)
-                                    ) {
-                                        Text(tr("Request restock", "री-स्टॉक माँगें"), fontSize = 11.sp, color = Color(0xFF7A5100))
-                                    }
-                                }
+                                Text(
+                                    tr("in stock", "स्टॉक में"),
+                                    color = Muted,
+                                    fontSize = spSize(11f),
+                                    lineHeight = spSize(14f),
+                                    maxLines = 1
+                                )
                             }
                         }
                     }
-                    Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(3.dp)) {
+
+                    // Single stock-add action at the top right; QR sits immediately below it.
+                    Column(
+                        modifier = Modifier.width(actionWidth),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(dpSize(4f))
+                    ) {
                         if (selectionMode) {
-                            Checkbox(checked = selected, onCheckedChange = { onToggleSelection() }, modifier = Modifier.size(34.dp))
+                            Checkbox(
+                                checked = selected,
+                                onCheckedChange = { onToggleSelection() },
+                                modifier = Modifier.size(dpSize(30f))
+                            )
+                        } else if (isAdministrator) {
+                            Button(
+                                onClick = onAddStock,
+                                modifier = Modifier.fillMaxWidth().height(dpSize(30f)),
+                                shape = CircleShape,
+                                contentPadding = PaddingValues(horizontal = dpSize(4f), vertical = 0.dp),
+                                colors = androidx.compose.material3.ButtonDefaults.buttonColors(
+                                    containerColor = Color(0xFF173B60),
+                                    contentColor = Color.White
+                                )
+                            ) {
+                                Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(dpSize(14f)))
+                                Spacer(Modifier.width(dpSize(2f)))
+                                Text(tr("Stock", "स्टॉक"), fontSize = spSize(if (smallPhone) 10f else 11f), fontWeight = FontWeight.SemiBold, maxLines = 1)
+                            }
+                        } else if ((isOutOfStock || isLowStock) && !isAdministrator) {
+                            OutlinedButton(
+                                onClick = onRequestRestock,
+                                modifier = Modifier.fillMaxWidth().height(dpSize(30f)),
+                                shape = CircleShape,
+                                contentPadding = PaddingValues(horizontal = dpSize(2f), vertical = 0.dp),
+                                border = BorderStroke(dpSize(1f), Color(0xFFE8D090))
+                            ) {
+                                Text(
+                                    tr("Restock", "री-स्टॉक"),
+                                    color = Color(0xFF7A5100),
+                                    fontSize = spSize(if (smallPhone) 10f else 11f),
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1
+                                )
+                            }
+                        } else {
+                            Spacer(Modifier.height(dpSize(30f)))
                         }
                         Surface(
-                            modifier = Modifier.size(54.dp).clickable(onClick = onShowQr),
-                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.size(qrSize).clickable(onClick = onShowQr),
+                            shape = RoundedCornerShape(dpSize(12f)),
                             color = Color.White,
-                            border = BorderStroke(1.dp, Color(0xFFD6E1EB))
+                            border = BorderStroke(dpSize(1f), Color(0xFFD6E1EB))
                         ) {
                             Box(contentAlignment = Alignment.Center) {
-                                Image(qrBitmap, contentDescription = tr("Show QR code", "QR कोड दिखाएँ"), modifier = Modifier.size(46.dp))
+                                Image(
+                                    qrBitmap,
+                                    contentDescription = tr("Show QR code", "QR कोड दिखाएँ"),
+                                    modifier = Modifier.size(qrSize - dpSize(8f))
+                                )
                             }
                         }
-                        Text(
-                            if (labelPrinted) tr("Marked", "चिह्नित") else tr("Unmarked", "अचिह्नित"),
-                            color = if (labelPrinted) Color(0xFF28723A) else Color(0xFFB64B15),
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Bold,
-                            maxLines = 1
-                        )
+                    }
+                }
+
+                if (selectionMode && selected) {
+                    Spacer(Modifier.height(dpSize(8f)))
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                        Surface(
+                            shape = RoundedCornerShape(dpSize(20f)),
+                            color = Color(0xFFFFF2E4),
+                            border = BorderStroke(dpSize(1f), Color(0xFFFFDFC3))
+                        ) {
+                            Row(
+                                Modifier.padding(start = dpSize(6f), top = dpSize(2f), end = dpSize(3f), bottom = dpSize(2f)),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(Icons.Rounded.Print, contentDescription = tr("Label copies", "लेबल संख्या"), tint = Color(0xFFB64B15), modifier = Modifier.size(dpSize(16f)))
+                                IconButton(
+                                    onClick = { onLabelCopiesChange((labelCopies - 1).coerceAtLeast(1)) },
+                                    enabled = labelCopies > 1,
+                                    modifier = Modifier.size(dpSize(28f))
+                                ) {
+                                    Icon(Icons.Rounded.Remove, contentDescription = tr("Remove one label", "एक लेबल घटाएँ"), modifier = Modifier.size(dpSize(16f)))
+                                }
+                                Text(labelCopies.toString(), color = Ink, fontSize = spSize(14f), fontWeight = FontWeight.Bold, modifier = Modifier.width(dpSize(21f)), textAlign = TextAlign.Center)
+                                IconButton(
+                                    onClick = { onLabelCopiesChange(labelCopies + 1) },
+                                    modifier = Modifier.size(dpSize(28f))
+                                ) {
+                                    Icon(Icons.Rounded.Add, contentDescription = tr("Add one label", "एक लेबल बढ़ाएँ"), modifier = Modifier.size(dpSize(16f)))
+                                }
+                            }
+                        }
                     }
                 }
             }
         }
-        if (selectionMode && selected) {
-            Row(
-                Modifier.fillMaxWidth().padding(start = 50.dp, end = 6.dp, top = 3.dp, bottom = 5.dp),
-                horizontalArrangement = Arrangement.End,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Surface(shape = RoundedCornerShape(20.dp), color = Color(0xFFFFF2E4), border = BorderStroke(1.dp, Color(0xFFFFDFC3))) {
-                    Row(Modifier.padding(start = 6.dp, end = 3.dp, top = 2.dp, bottom = 2.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Icon(Icons.Rounded.Print, contentDescription = tr("Label copies", "लेबल संख्या"), tint = Color(0xFFB64B15), modifier = Modifier.size(16.dp))
-                        IconButton(onClick = { onLabelCopiesChange((labelCopies - 1).coerceAtLeast(1)) }, enabled = labelCopies > 1, modifier = Modifier.size(28.dp)) {
-                            Icon(Icons.Rounded.Remove, contentDescription = tr("Remove one label", "एक लेबल घटाएँ"), modifier = Modifier.size(16.dp))
-                        }
-                        Text(labelCopies.toString(), color = Ink, fontSize = 14.sp, fontWeight = FontWeight.Bold, modifier = Modifier.width(21.dp), textAlign = TextAlign.Center)
-                        IconButton(onClick = { onLabelCopiesChange(labelCopies + 1) }, modifier = Modifier.size(28.dp)) {
-                            Icon(Icons.Rounded.Add, contentDescription = tr("Add one label", "एक लेबल बढ़ाएँ"), modifier = Modifier.size(16.dp))
-                        }
-                    }
-                }
-            }
-        }
-        Spacer(Modifier.height(8.dp))
     }
 }
