@@ -218,6 +218,8 @@ fun MeasuredQuantityControl(line: CartLine, onSet: (String, Double) -> Unit) {
         val initial = line.measureQuantity?.let(::formatQuantity).orEmpty()
         mutableStateOf(TextFieldValue(initial, selection = TextRange(initial.length)))
     }
+    var kilogramsDraft by remember(line.product.sku) { mutableStateOf(TextFieldValue("")) }
+    var gramsDraft by remember(line.product.sku) { mutableStateOf(TextFieldValue("")) }
     val focusRequester = remember(line.product.sku) { FocusRequester() }
     val keyboard = LocalSoftwareKeyboardController.current
     if (showEditor) {
@@ -227,34 +229,79 @@ fun MeasuredQuantityControl(line: CartLine, onSet: (String, Double) -> Unit) {
             keyboard?.show()
         }
         val priceUnit = line.product.priceUnit()
+        val kilogramPrice = priceUnit == "KG"
         AlertDialog(
             onDismissRequest = { showEditor = false; keyboard?.hide() },
-            title = { Text(tr("Enter total ${unitShort(priceUnit)}", "कुल ${unitHindi(priceUnit)} दर्ज करें"), fontWeight = FontWeight.Bold) },
+            title = {
+                Text(
+                    if (kilogramPrice) tr("Enter weight", "वज़न दर्ज करें")
+                    else tr("Enter total ${unitShort(priceUnit)}", "कुल ${unitHindi(priceUnit)} दर्ज करें"),
+                    fontWeight = FontWeight.Bold
+                )
+            },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text(tr("Weight for ${formatQuantity(line.quantity)} pieces", "${formatQuantity(line.quantity)} पीस का वज़न"), color = Muted)
-                    OutlinedTextField(
-                        value = draft,
-                        onValueChange = { input ->
-                            val filtered = input.text.filter { it.isDigit() || it == '.' }
-                            if (filtered.count { it == '.' } <= 1) {
-                                val start = input.selection.start.coerceAtMost(filtered.length)
-                                val end = input.selection.end.coerceAtMost(filtered.length)
-                                draft = input.copy(text = filtered, selection = TextRange(start, end))
-                            }
-                        },
-                        modifier = Modifier.fillMaxWidth().focusRequester(focusRequester),
-                        singleLine = true,
-                        placeholder = { Text("e.g. 4.5 ${unitShort(priceUnit)}") },
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                        textStyle = androidx.compose.ui.text.TextStyle(fontSize = 24.sp, fontWeight = FontWeight.Bold),
-                        shape = RoundedCornerShape(12.dp)
-                    )
+                    if (kilogramPrice) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedTextField(
+                                value = kilogramsDraft,
+                                onValueChange = { input ->
+                                    val filtered = input.text.filter(Char::isDigit).take(7)
+                                    kilogramsDraft = input.copy(text = filtered, selection = TextRange(filtered.length))
+                                },
+                                modifier = Modifier.weight(1f).focusRequester(focusRequester),
+                                singleLine = true,
+                                placeholder = { Text("0") },
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                textStyle = androidx.compose.ui.text.TextStyle(fontSize = 24.sp, fontWeight = FontWeight.Bold),
+                                shape = RoundedCornerShape(12.dp)
+                            )
+                            Text("kg", color = Ink, fontWeight = FontWeight.SemiBold)
+                            OutlinedTextField(
+                                value = gramsDraft,
+                                onValueChange = { input ->
+                                    val filtered = input.text.filter(Char::isDigit).take(3)
+                                    gramsDraft = input.copy(text = filtered, selection = TextRange(filtered.length))
+                                },
+                                modifier = Modifier.weight(1f),
+                                singleLine = true,
+                                placeholder = { Text("0") },
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                textStyle = androidx.compose.ui.text.TextStyle(fontSize = 24.sp, fontWeight = FontWeight.Bold),
+                                shape = RoundedCornerShape(12.dp)
+                            )
+                            Text("g", color = Ink, fontWeight = FontWeight.SemiBold)
+                        }
+                    } else {
+                        OutlinedTextField(
+                            value = draft,
+                            onValueChange = { input ->
+                                val filtered = input.text.filter { it.isDigit() || it == '.' }
+                                if (filtered.count { it == '.' } <= 1) {
+                                    val start = input.selection.start.coerceAtMost(filtered.length)
+                                    val end = input.selection.end.coerceAtMost(filtered.length)
+                                    draft = input.copy(text = filtered, selection = TextRange(start, end))
+                                }
+                            },
+                            modifier = Modifier.fillMaxWidth().focusRequester(focusRequester),
+                            singleLine = true,
+                            placeholder = { Text("e.g. 4.5 ${unitShort(priceUnit)}") },
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                            textStyle = androidx.compose.ui.text.TextStyle(fontSize = 24.sp, fontWeight = FontWeight.Bold),
+                            shape = RoundedCornerShape(12.dp)
+                        )
+                    }
                 }
             },
             confirmButton = {
                 TextButton(onClick = {
-                    draft.text.toDoubleOrNull()?.takeIf { it > 0 && it <= 100000 }?.let { onSet(line.product.sku, it) }
+                    val measuredValue = if (kilogramPrice) {
+                        val kg = kilogramsDraft.text.toIntOrNull() ?: 0
+                        val grams = gramsDraft.text.toIntOrNull() ?: 0
+                        if (grams < 1000) kg + grams / 1000.0 else null
+                    } else draft.text.toDoubleOrNull()
+                    measuredValue?.takeIf { it > 0 && it <= 100000 }?.let { onSet(line.product.sku, it) }
                     showEditor = false
                     keyboard?.hide()
                 }) { Text(tr("Done", "हो गया")) }
@@ -262,12 +309,26 @@ fun MeasuredQuantityControl(line: CartLine, onSet: (String, Double) -> Unit) {
             dismissButton = { TextButton(onClick = { showEditor = false; keyboard?.hide() }) { Text(tr("Cancel", "रद्द करें")) } }
         )
     }
-    val display = line.measureQuantity?.let { "${formatQuantity(it)} ${unitShort(line.product.pricingUnit)}" }
-        ?: tr("Enter ${unitShort(line.product.pricingUnit)}", "${unitShort(line.product.pricingUnit)} दर्ज करें")
+    val display = line.measureQuantity?.let {
+        if (line.product.priceUnit() == "KG") {
+            val totalGrams = (it * 1000).roundToInt().coerceAtLeast(0)
+            "${totalGrams / 1000} kg ${totalGrams % 1000} g"
+        } else "${formatQuantity(it)} ${unitShort(line.product.priceUnit())}"
+    } ?: if (line.product.priceUnit() == "KG") tr("Enter weight", "वज़न दर्ज करें ")
+    else tr("Enter ${unitShort(line.product.priceUnit())}", "${unitShort(line.product.priceUnit())} दर्ज करें")
     Surface(
         modifier = Modifier.fillMaxWidth().clickable {
-            val initial = line.measureQuantity?.let(::formatQuantity).orEmpty()
-            draft = TextFieldValue(initial, selection = TextRange(initial.length))
+            val measure = line.measureQuantity
+            if (line.product.priceUnit() == "KG") {
+                val totalGrams = ((measure ?: 0.0) * 1000).roundToInt().coerceAtLeast(0)
+                val kgText = (totalGrams / 1000).takeIf { measure != null || it > 0 }?.toString().orEmpty()
+                val gramsText = (totalGrams % 1000).takeIf { measure != null || it > 0 }?.toString().orEmpty()
+                kilogramsDraft = TextFieldValue(kgText, selection = TextRange(kgText.length))
+                gramsDraft = TextFieldValue(gramsText, selection = TextRange(gramsText.length))
+            } else {
+                val initial = measure?.let(::formatQuantity).orEmpty()
+                draft = TextFieldValue(initial, selection = TextRange(initial.length))
+            }
             showEditor = true
         },
         shape = RoundedCornerShape(10.dp),
