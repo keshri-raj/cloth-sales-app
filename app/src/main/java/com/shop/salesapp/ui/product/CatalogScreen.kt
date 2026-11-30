@@ -96,7 +96,7 @@ private val clothingSizeRanks = mapOf(
     "4xl" to 8, "5xl" to 9, "6xl" to 10
 )
 
-private fun compareProductSizes(first: String, second: String): Int {
+internal fun compareProductSizes(first: String, second: String): Int {
     val a = first.trim()
     val b = second.trim()
     if (a.isEmpty() || b.isEmpty()) return when {
