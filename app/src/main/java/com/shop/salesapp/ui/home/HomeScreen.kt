@@ -62,11 +62,10 @@ fun HomeScreen(
     isHindi: Boolean,
     onLanguageChange: (Boolean) -> Unit,
     onSignIn: () -> Unit,
-    onNewBill: () -> Unit,
+    onCreateBillOrOrder: () -> Unit,
     onMakePayment: () -> Unit,
     onCatalog: () -> Unit,
     onAddProduct: () -> Unit,
-    onPlaceOrder: () -> Unit
 ) {
     var userMenuExpanded by remember { mutableStateOf(false) }
     var showAppInfo by remember { mutableStateOf(false) }
@@ -154,26 +153,13 @@ fun HomeScreen(
         }
         item {
             ActionCard(
-                title = if (isHindi) "बिल बनाएँ" else "Create a bill",
-                subtitle = "",
+                title = if (isHindi) "बिल या ऑर्डर बनाएँ" else "Create bill or order",
+                subtitle = if (isHindi) "बिल या ऑर्डर चुनें" else "Choose Bill or Order",
                 icon = Icons.AutoMirrored.Rounded.ReceiptLong,
                 fill = ClothActionBlue,
                 titleColor = Ink,
                 detailColor = Muted,
-                onClick = onNewBill,
-                outline = true,
-                compact = true
-            )
-        }
-        item {
-            ActionCard(
-                title = if (isHindi) "ऑर्डर अनुरोध बनाएँ" else "Create order request",
-                subtitle = "",
-                icon = Icons.AutoMirrored.Rounded.ReceiptLong,
-                fill = ClothActionBlue,
-                titleColor = Ink,
-                detailColor = Muted,
-                onClick = onPlaceOrder,
+                onClick = onCreateBillOrOrder,
                 outline = true,
                 compact = true
             )

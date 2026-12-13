@@ -27,11 +27,11 @@ import com.shop.salesapp.ui.theme.Muted
 import com.shop.salesapp.ui.theme.tr
 
 @Composable
-fun ProductCenterScreen(padding: PaddingValues, onAddProduct: () -> Unit, onCatalog: () -> Unit, onPlaceOrder: () -> Unit, onViewOrderRequests: () -> Unit) {
+fun ProductCenterScreen(padding: PaddingValues, onAddProduct: () -> Unit, onCatalog: () -> Unit, onCreateBillOrOrder: () -> Unit, onViewOrderRequests: () -> Unit) {
     Column(Modifier.fillMaxSize().padding(padding).verticalScroll(rememberScrollState()).padding(horizontal = 18.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
         Spacer(Modifier.height(14.dp)); Text(tr("Cloth", "कपड़ा"), fontSize = 30.sp, fontWeight = FontWeight.Bold, color = Ink)
         ActionCard(tr("Add new clothes", "नए कपड़े जोड़ें"), tr("Save cloth details and create its QR", "कपड़े की जानकारी सहेजें और QR बनाएँ"), Icons.Rounded.AddShoppingCart, ClothActionBlue, Ink, Muted, onAddProduct, outline = true)
-        ActionCard(tr("Create order request", "ऑर्डर अनुरोध बनाएँ"), tr("Request cloth for a customer — no bill or payment", "ग्राहक के लिए कपड़ा मँगाएँ — बिल या भुगतान नहीं"), Icons.AutoMirrored.Rounded.ReceiptLong, ClothActionBlue, Ink, Muted, onPlaceOrder, outline = true)
+        ActionCard(tr("Create bill or order", "बिल या ऑर्डर बनाएँ"), tr("Choose Bill or Order", "बिल या ऑर्डर चुनें"), Icons.AutoMirrored.Rounded.ReceiptLong, ClothActionBlue, Ink, Muted, onCreateBillOrOrder, outline = true)
         ActionCard(tr("Order requests", "ऑर्डर अनुरोध"), tr("Tap to see the full items and customer details", "पूरे सामान और ग्राहक की जानकारी देखने के लिए टैप करें"), Icons.Rounded.Inventory2, ClothActionBlue, Ink, Muted, onViewOrderRequests, outline = true)
         ActionCard(tr("Cloth catalogue", "कपड़ों का कैटलॉग"), tr("Search, scan, and view cloth QR codes", "कपड़े खोजें, स्कैन करें और QR देखें"), Icons.Rounded.Storefront, ClothActionBlue, Ink, Muted, onCatalog, outline = true)
     }

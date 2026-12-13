@@ -358,6 +358,7 @@ fun BillScreen(
     onDiscountScrollComplete: () -> Unit,
     connected: Boolean,
     orderMode: Boolean,
+    onModeChange: (Boolean) -> Unit,
     editingExistingBill: Boolean,
     customerName: String,
     customerPhone: String,
@@ -679,6 +680,33 @@ fun BillScreen(
                     if (billWideAtCost) onSellAllAtCost(false) else showPremiumConfirmation = true
                 })
             )
+        }
+        if (!editingExistingBill) item {
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(16.dp),
+                color = Color(0xFFE8EEF4)
+            ) {
+                Row(Modifier.padding(4.dp), verticalAlignment = Alignment.CenterVertically) {
+                    listOf(true to tr("Order", "ऑर्डर"), false to tr("Bill", "बिल")).forEach { (isOrder, label) ->
+                        val selected = orderMode == isOrder
+                        Surface(
+                            modifier = Modifier.weight(1f).clickable(enabled = !saving) { if (!selected) onModeChange(isOrder) },
+                            shape = RoundedCornerShape(12.dp),
+                            color = if (selected) Color(0xFF173B63) else Color.Transparent
+                        ) {
+                            Text(
+                                label,
+                                modifier = Modifier.padding(vertical = 11.dp),
+                                color = if (selected) Color.White else Ink,
+                                fontSize = 16.sp,
+                                fontWeight = FontWeight.Bold,
+                                textAlign = TextAlign.Center
+                            )
+                        }
+                    }
+                }
+            }
         }
         item {
           Surface(

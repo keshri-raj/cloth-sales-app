@@ -1665,7 +1665,7 @@ internal fun SalesApp(operationScope: CoroutineScope) {
                             .edit().putBoolean("use_hindi", hindi).apply()
                     },
                     onSignIn = { beginSignIn() },
-                    onNewBill = {
+                    onCreateBillOrOrder = {
                         restoreBillDraft()
                         navigateTo(Screen.Bill)
                     },
@@ -1675,14 +1675,10 @@ internal fun SalesApp(operationScope: CoroutineScope) {
                         restoreNewClothDraft()
                         navigateTo(Screen.AddProduct)
                     },
-                    onPlaceOrder = {
-                        restoreOrderDraft()
-                        navigateTo(Screen.PlaceOrder)
-                    }
                 )
                 Screen.BillCenter -> BillCenterScreen(
                     padding = insets,
-                    onCreateBill = {
+                    onCreateBillOrOrder = {
                         restoreBillDraft()
                         navigateTo(Screen.Bill)
                     },
@@ -1696,9 +1692,9 @@ internal fun SalesApp(operationScope: CoroutineScope) {
                     },
                     onCatalog = { navigateTo(Screen.Catalog) },
                     onViewOrderRequests = { navigateTo(Screen.OrderRequests); syncOrderRequests() },
-                    onPlaceOrder = {
-                        restoreOrderDraft()
-                        navigateTo(Screen.PlaceOrder)
+                    onCreateBillOrOrder = {
+                        restoreBillDraft()
+                        navigateTo(Screen.Bill)
                     }
                 )
                 Screen.OrderRequests -> OrderRequestsScreen(
@@ -1939,6 +1935,28 @@ internal fun SalesApp(operationScope: CoroutineScope) {
                     onDiscountScrollComplete = { billShouldScrollToDiscount = false },
                     connected = api.isConfigured && idToken != null,
                     orderMode = screen == Screen.PlaceOrder,
+                    onModeChange = { toOrder ->
+                        if (editingInvoiceNumber != null) {
+                            message = "Saved bills cannot be changed into order requests."
+                        } else if (!toOrder && cart.any { it.quantity > it.product.stock }) {
+                            message = "Reduce quantities to available stock before switching to Bill."
+                        } else if (orderMode != toOrder) {
+                            persistCurrentDraft()
+                            dismissKeyboard()
+                            orderMode = toOrder
+                            screen = if (toOrder) Screen.PlaceOrder else Screen.Bill
+                            paymentMode = ""
+                            splitCashAmount = ""
+                            splitUpiAmount = ""
+                            splitCardAmount = ""
+                            creditAmountReceived = ""
+                            creditPaymentMethod = ""
+                            billDiscountValue = ""
+                            billDiscountEnabled = false
+                            billMiscellaneousExtraValue = ""
+                            billMiscellaneousExtraEnabled = false
+                        }
+                    },
                     editingExistingBill = screen == Screen.Bill && editingInvoiceNumber != null,
                     customerName = customerName,
                     customerPhone = customerPhone,
