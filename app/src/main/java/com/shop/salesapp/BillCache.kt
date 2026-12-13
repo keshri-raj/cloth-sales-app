@@ -60,7 +60,10 @@ object BillCache {
                     items = items,
                     subtotal = row.optInt("subtotal"),
                     discount = row.optInt("discount"),
-                    miscellaneousExtra = row.optInt("miscellaneousExtra")
+                    miscellaneousExtra = row.optInt("miscellaneousExtra"),
+                    paymentBreakdown = row.optJSONObject("paymentBreakdown")?.let { breakdown ->
+                        mapOf("Cash" to breakdown.optInt("Cash"), "UPI" to breakdown.optInt("UPI"), "Card" to breakdown.optInt("Card")).filterValues { it > 0 }
+                    } ?: emptyMap()
                     ).takeIf { it.isComplete() }
                 }
             }
@@ -100,6 +103,7 @@ object BillCache {
                     .put("subtotal", bill.subtotal)
                     .put("discount", bill.discount)
                     .put("miscellaneousExtra", bill.miscellaneousExtra)
+                    .put("paymentBreakdown", JSONObject(bill.paymentBreakdown))
                     .put("items", itemRows)
             )
         }
@@ -123,6 +127,6 @@ object BillCache {
         number.isNotBlank() &&
             CustomerCache.normalizePhone(phone).length >= 8 &&
             total > 0 &&
-            paymentMode.trim() in setOf("Cash", "UPI", "Card", "Credit") &&
+            paymentMode.trim() in setOf("Cash", "UPI", "Card", "Credit", "Split") &&
             items.all { it.quantity.isFinite() && it.measureQuantity.isFinite() }
 }

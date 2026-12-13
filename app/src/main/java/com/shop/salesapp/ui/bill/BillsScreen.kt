@@ -27,12 +27,13 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.ReceiptLong
 import androidx.compose.material.icons.rounded.Cancel
 import androidx.compose.material.icons.rounded.CalendarToday
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Description
-import androidx.compose.material.icons.rounded.PersonOutline
+import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.PictureAsPdf
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Share
@@ -96,9 +97,9 @@ fun WhatsAppShareIcon(sharing: Boolean, contentDescription: String = tr("Share o
         runCatching { context.packageManager.getApplicationIcon("com.whatsapp").toBitmap().asImageBitmap() }.getOrNull()
     }
     when {
-        sharing -> CircularProgressIndicator(modifier = Modifier.size(22.dp), strokeWidth = 2.dp)
+        sharing -> CircularProgressIndicator(modifier = Modifier.size(26.dp), strokeWidth = 2.dp)
         icon != null -> Image(icon, contentDescription = contentDescription, modifier = Modifier.size(26.dp))
-        else -> Icon(Icons.Rounded.Share, contentDescription = contentDescription, tint = Teal)
+        else -> Icon(Icons.Rounded.Share, contentDescription = contentDescription, tint = Color(0xFF25D366), modifier = Modifier.size(26.dp))
     }
 }
 
@@ -111,6 +112,7 @@ fun BillsScreen(
     isAdministrator: Boolean,
     requests: List<DeletionRequest>,
     onRequestDeletion: (ShopInvoice) -> Unit,
+    onEditBill: (ShopInvoice) -> Unit,
     onReviewRequest: (DeletionRequest, Boolean) -> Unit,
     onPhone: (String) -> Unit,
     onBack: () -> Unit,
@@ -123,6 +125,7 @@ fun BillsScreen(
     val searchDigits = CustomerCache.normalizePhone(searchText)
     var statusFilter by remember { mutableStateOf("All") }
     var selectedBillDetails by remember { mutableStateOf<ShopInvoice?>(null) }
+    var billToEdit by remember { mutableStateOf<ShopInvoice?>(null) }
     val searchedBills = if (searchText.isBlank()) bills else bills.filter {
         it.number.contains(searchText, ignoreCase = true) ||
             it.customerName.contains(searchText, ignoreCase = true) ||
@@ -197,12 +200,7 @@ fun BillsScreen(
                         Box(Modifier.fillMaxHeight().width(6.dp).background(statusColor))
                         Column(Modifier.weight(1f).padding(start = 12.dp, end = 10.dp, top = 12.dp, bottom = 6.dp)) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
-                                Surface(shape = RoundedCornerShape(12.dp), color = Color(0xFFE5F3E7), modifier = Modifier.size(46.dp)) {
-                                    Box(contentAlignment = Alignment.Center) {
-                                        Icon(Icons.Rounded.PersonOutline, contentDescription = null, tint = Color(0xFF176B3A), modifier = Modifier.size(26.dp))
-                                    }
-                                }
-                                Column(Modifier.weight(1f).padding(start = 10.dp, end = 6.dp)) {
+                                Column(Modifier.weight(1f).padding(end = 6.dp)) {
                                     Text(bill.customerName.ifBlank { tr("Customer", "ग्राहक") }, fontSize = 18.sp, fontWeight = FontWeight.Bold, color = Ink, maxLines = 1)
                                     Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 4.dp)) {
                                         Icon(Icons.Rounded.CalendarToday, contentDescription = null, tint = Muted, modifier = Modifier.size(17.dp))
@@ -234,35 +232,32 @@ fun BillsScreen(
                             Spacer(Modifier.height(10.dp))
                             Divider(color = Color(0xFFE5E8E9))
                             Row(Modifier.fillMaxWidth().height(48.dp), verticalAlignment = Alignment.CenterVertically) {
-                                TextButton(
-                                    onClick = { onOpenPdf(bill) },
-                                    enabled = !bill.isVoided,
-                                    modifier = Modifier.weight(1f),
-                                    contentPadding = PaddingValues(horizontal = 2.dp)
-                                ) {
-                                    Icon(Icons.AutoMirrored.Rounded.ReceiptLong, null, tint = Color(0xFFB85B12), modifier = Modifier.size(19.dp))
-                                    Spacer(Modifier.width(4.dp))
-                                    Text(tr("View PDF", "PDF देखें"), color = if (bill.isVoided) Muted else Color(0xFFB85B12), fontSize = 12.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+                                IconButton(onClick = { billToEdit = bill }, enabled = !bill.isVoided && isWithinBillCancellationWindow(bill.date), modifier = Modifier.weight(0.45f)) {
+                                    Icon(Icons.Rounded.Edit, contentDescription = tr("Edit bill", "बिल संपादित करें"), tint = if (bill.isVoided) Muted else Ink, modifier = Modifier.size(26.dp))
                                 }
-                                Divider(modifier = Modifier.height(26.dp).width(1.dp), color = Color(0xFFD9DEE5))
-                                Row(
-                                    Modifier.weight(1f).clickable(enabled = sharingBillNumber == null && !bill.isVoided) { onShareBill(bill) },
-                                    horizontalArrangement = Arrangement.Center,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    WhatsAppShareIcon(sharing = sharingBillNumber == bill.number)
-                                    Text(tr("WhatsApp", "WhatsApp"), modifier = Modifier.padding(start = 4.dp), color = if (bill.isVoided) Muted else Color(0xFF176B3A), fontSize = 12.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+                                IconButton(onClick = { onOpenPdf(bill) }, enabled = !bill.isVoided, modifier = Modifier.weight(0.45f)) {
+                                    Icon(
+                                        Icons.Rounded.PictureAsPdf,
+                                        contentDescription = tr("View PDF", "PDF देखें"),
+                                        tint = if (bill.isVoided) Muted else Ink,
+                                        modifier = Modifier.size(26.dp)
+                                    )
                                 }
-                                Divider(modifier = Modifier.height(26.dp).width(1.dp), color = Color(0xFFD9DEE5))
-                                if (!bill.isVoided && isWithinBillCancellationWindow(bill.date)) TextButton(
+                                IconButton(
+                                    onClick = { onShareBill(bill) },
+                                    enabled = sharingBillNumber == null && !bill.isVoided,
+                                    modifier = Modifier.weight(0.45f)
+                                ) {
+                                    if (sharingBillNumber == bill.number) CircularProgressIndicator(Modifier.size(26.dp), strokeWidth = 2.dp, color = Color(0xFF176B3A))
+                                    else WhatsAppShareIcon(sharing = false)
+                                }
+                                IconButton(
                                     onClick = { onRequestDeletion(bill) },
-                                    modifier = Modifier.weight(1f),
-                                    contentPadding = PaddingValues(horizontal = 2.dp)
+                                    enabled = !bill.isVoided && isWithinBillCancellationWindow(bill.date),
+                                    modifier = Modifier.weight(0.45f)
                                 ) {
-                                    Icon(Icons.Rounded.Cancel, contentDescription = tr("Request bill cancellation", "बिल रद्द करने का अनुरोध"), tint = Color(0xFFB3261E), modifier = Modifier.size(19.dp))
-                                    Spacer(Modifier.width(4.dp))
-                                    Text(tr("Cancel", "रद्द करें"), color = Color(0xFFB3261E), fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                                } else Spacer(Modifier.weight(1f))
+                                    Icon(Icons.Rounded.DeleteOutline, contentDescription = tr("Request bill deletion", "बिल हटाने का अनुरोध"), tint = if (bill.isVoided) Muted else Color(0xFFB3261E), modifier = Modifier.size(26.dp))
+                                }
                             }
                         }
                     }
@@ -293,6 +288,10 @@ fun BillsScreen(
                     DetailLine(tr("Bill number", "बिल नंबर"), bill.number)
                     DetailLine(tr("Date", "तारीख"), bill.date)
                     DetailLine(tr("Payment", "भुगतान"), bill.paymentMode)
+                    if (bill.paymentBreakdown.isNotEmpty()) DetailLine(
+                        tr("Payment split", "भुगतान का विवरण"),
+                        bill.paymentBreakdown.entries.joinToString(" · ") { "${it.key} ₹${it.value}" }
+                    )
                     DetailLine(tr("Paid", "मिला"), "₹${bill.paid}")
                     DetailLine(tr("Due", "बाकी"), "₹${bill.due}")
                     Divider(color = Color(0xFFDDE5E4))
@@ -334,6 +333,24 @@ fun BillsScreen(
             },
             confirmButton = {
                 TextButton(onClick = { selectedBillDetails = null }) { Text(tr("Close", "बंद करें")) }
+            }
+        )
+    }
+    billToEdit?.let { bill ->
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { billToEdit = null },
+            title = { Text(tr("Edit this bill?", "यह बिल संपादित करें?"), fontWeight = FontWeight.Bold) },
+            text = {
+                Text(tr("Open ${bill.number} for editing? Your saved bill will change only after you confirm Save changes.", "${bill.number} को संपादित करने के लिए खोलें? सेव किया हुआ बिल तभी बदलेगा जब आप ‘बदलाव सहेजें’ की पुष्टि करेंगे।"))
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    billToEdit = null
+                    onEditBill(bill)
+                }) { Text(tr("Edit bill", "बिल संपादित करें")) }
+            },
+            dismissButton = {
+                TextButton(onClick = { billToEdit = null }) { Text(tr("Cancel", "रद्द करें")) }
             }
         )
     }

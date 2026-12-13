@@ -346,6 +346,7 @@ fun BillScreen(
     onDiscountScrollComplete: () -> Unit,
     connected: Boolean,
     orderMode: Boolean,
+    editingExistingBill: Boolean,
     customerName: String,
     customerPhone: String,
     customerEmail: String,
@@ -363,6 +364,9 @@ fun BillScreen(
     miscellaneousExtraEnabled: Boolean,
     creditAmountReceived: String,
     creditPaymentMethod: String,
+    splitCashAmount: String,
+    splitUpiAmount: String,
+    splitCardAmount: String,
     cart: List<CartLine>,
     onName: (String) -> Unit,
     onPhone: (String) -> Unit,
@@ -376,6 +380,9 @@ fun BillScreen(
     onMiscellaneousExtraEnabled: (Boolean) -> Unit,
     onCreditAmountReceived: (String) -> Unit,
     onCreditPaymentMethod: (String) -> Unit,
+    onSplitCashAmount: (String) -> Unit,
+    onSplitUpiAmount: (String) -> Unit,
+    onSplitCardAmount: (String) -> Unit,
     onSelectCustomer: (ShopCustomer) -> Unit,
     onPickContact: () -> Unit,
     onScan: () -> Unit,
@@ -405,6 +412,8 @@ fun BillScreen(
     var savedCustomerQuery by remember { mutableStateOf("") }
     var promptedCustomerPhone by remember { mutableStateOf("") }
     var showClearConfirmation by remember { mutableStateOf(false) }
+    var showSaveChangesConfirmation by remember { mutableStateOf(false) }
+    var pendingRemoveItem by remember { mutableStateOf<CartLine?>(null) }
     var showCreditAmountExceededDialog by remember { mutableStateOf(false) }
     var creditAmountFocused by remember { mutableStateOf(false) }
     val subtotal = cart.sumOf { cartLineAmount(it) }
@@ -424,10 +433,15 @@ fun BillScreen(
         return normalizedAmount.length > billTotalText.length ||
             (normalizedAmount.length == billTotalText.length && normalizedAmount > billTotalText)
     }
-    LaunchedEffect(paymentMode, creditAmountReceived, total) {
+    LaunchedEffect(paymentMode, creditAmountReceived, splitCashAmount, splitUpiAmount, splitCardAmount, total) {
+        val enteredSplitAmounts = listOf(splitCashAmount, splitUpiAmount, splitCardAmount)
+        val hasEnteredSplit = enteredSplitAmounts.any(String::isNotBlank)
+        val enteredSplitTotal = enteredSplitAmounts.sumOf { it.toIntOrNull() ?: 0 }
         when {
-            paymentMode != "Credit" || creditAmountReceived.isBlank() -> showCreditAmountExceededDialog = false
-            amountExceedsBill(creditAmountReceived) -> showCreditAmountExceededDialog = true
+            paymentMode !in setOf("Credit", "Split") -> showCreditAmountExceededDialog = false
+            hasEnteredSplit && enteredSplitTotal > total -> showCreditAmountExceededDialog = true
+            paymentMode == "Credit" && creditAmountReceived.isNotBlank() && amountExceedsBill(creditAmountReceived) -> showCreditAmountExceededDialog = true
+            else -> showCreditAmountExceededDialog = false
         }
     }
     val validDiscount = billWideAtCost || !discountEnabled || (
@@ -443,16 +457,26 @@ fun BillScreen(
     val hasBelowCostPrice = !orderMode && cart.any { it.unitPrice < it.product.costPrice }
     val paidPaymentMethods = setOf("Cash", "UPI", "Card")
     val isCredit = paymentMode == "Credit"
-    val paidStatusSelected = paymentMode == "Paid" || paymentMode in paidPaymentMethods
-    val paidNow = if (paymentMode == "Credit") {
-        if (creditAmountReceived.isBlank()) 0 else creditAmountReceived.toIntOrNull()
-    } else total
-    val validCreditAmount = paymentMode != "Credit" ||
-        (creditAmountReceived.isNotBlank() && paidNow != null && paidNow in 0..total)
+    val paidStatusSelected = paymentMode == "Paid" || paymentMode == "Split" || paymentMode in paidPaymentMethods
+    val splitAmounts = listOf(splitCashAmount, splitUpiAmount, splitCardAmount)
+    val splitValues = splitAmounts.map { it.toIntOrNull() ?: 0 }
+    val splitPaidNow = splitValues.sum()
+    val hasSplitEntries = splitAmounts.any(String::isNotBlank)
+    val isSplitPayment = paymentMode == "Split" || paymentMode == "Credit" && hasSplitEntries
+    val paidNow = when {
+        isSplitPayment -> splitPaidNow
+        paymentMode == "Credit" -> if (creditAmountReceived.isBlank()) 0 else creditAmountReceived.toIntOrNull()
+        else -> total
+    }
+    val validCreditAmount = when {
+        paymentMode == "Split" -> hasSplitEntries && paidNow == total
+        paymentMode == "Credit" -> hasSplitEntries && splitAmounts.all { it.isBlank() || it.toIntOrNull() != null } && paidNow != null && paidNow in 1 until total
+        else -> true
+    }
     val hasCreditPaymentReceived = paymentMode == "Credit" && paidNow != null && paidNow > 0
     val validPaymentSelection = orderMode || (
-        paymentMode in paidPaymentMethods ||
-            (isCredit && (!hasCreditPaymentReceived || creditPaymentMethod in paidPaymentMethods))
+        paymentMode in paidPaymentMethods || paymentMode == "Split" && validCreditAmount ||
+            (isCredit && (isSplitPayment || !hasCreditPaymentReceived || creditPaymentMethod in paidPaymentMethods))
         )
     val canSubmit = !saving && customerPhone.isNotBlank() && customerExists != null &&
         (customerExists || customerName.isNotBlank()) && validCart &&
@@ -564,10 +588,10 @@ fun BillScreen(
       ) {
         item {
             ScreenHeader(
-                if (orderMode) tr("Place an order", "ऑर्डर भेजें") else tr("New bill", "नया बिल"),
+                if (orderMode) tr("Place an order", "ऑर्डर भेजें") else if (editingExistingBill) tr("Edit bill", "बिल संपादित करें") else tr("New bill", "नया बिल"),
                 onBack,
-                onClear = { showClearConfirmation = true },
-                clearEnabled = !saving && (customerName.isNotBlank() || customerPhone.isNotBlank() || customerEmail.isNotBlank() ||
+                onClear = if (editingExistingBill) null else ({ showClearConfirmation = true }),
+                clearEnabled = !editingExistingBill && !saving && (customerName.isNotBlank() || customerPhone.isNotBlank() || customerEmail.isNotBlank() ||
                     customerAddress.isNotBlank() || cart.isNotEmpty() || paymentMode.isNotBlank() ||
                     discountValue.isNotBlank() || miscellaneousExtraValue.isNotBlank() || creditAmountReceived != "0" || creditPaymentMethod.isNotBlank()
                 )
@@ -763,7 +787,7 @@ fun BillScreen(
                                             }
                                         }
                                         IconButton(
-                                            onClick = { onRemoveCartItem(line.product.sku) },
+                                            onClick = { pendingRemoveItem = line },
                                             modifier = Modifier.size(30.dp)
                                         ) {
                                             Icon(
@@ -934,39 +958,26 @@ fun BillScreen(
         }
         if (!orderMode && paymentMode == "Credit") item(key = "bill.credit-details") {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(tr("Paying now amount", "अभी भुगतान की राशि"), color = Ink, fontSize = 18.sp, fontWeight = FontWeight.Bold)
-                OutlinedTextField(
-                    value = creditAmountReceived,
-                    onValueChange = { value -> onCreditAmountReceived(value.filter(Char::isDigit)) },
-                    modifier = Modifier
-                        .fillMaxWidth()
+                Text(tr("Paying now", "अभी भुगतान"), color = Ink, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                Text(tr("Enter any combination of Cash, UPI, and Card. Leave unused methods blank.", "Cash, UPI और Card का कोई भी संयोजन भरें। बाकी खाली छोड़ें।"), color = Muted, fontSize = 13.sp)
+                SplitPaymentFields(
+                    splitCashAmount, splitUpiAmount, splitCardAmount,
+                    onSplitCashAmount, onSplitUpiAmount, onSplitCardAmount,
+                    cashModifier = Modifier
                         .focusRequester(creditAmountFocusRequester)
                         .bringIntoViewRequester(creditAmountBringIntoViewRequester)
-                        .onFocusChanged { focusState ->
-                            creditAmountFocused = focusState.isFocused
-                            if (focusState.isFocused) {
-                                screenScope.launch {
-                                    delay(180)
-                                    creditAmountBringIntoViewRequester.bringIntoView()
-                                    delay(120)
-                                    creditAmountBringIntoViewRequester.bringIntoView()
-                                    keyboard?.show()
-                                }
+                        .onFocusChanged { state ->
+                            creditAmountFocused = state.isFocused
+                            if (state.isFocused) screenScope.launch {
+                                delay(180)
+                                creditAmountBringIntoViewRequester.bringIntoView()
+                                keyboard?.show()
                             }
-                        },
-                    placeholder = { Text(tr("Enter amount", "राशि दर्ज करें"), color = Muted) },
-                    singleLine = true,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                    keyboardActions = KeyboardActions(onDone = {
-                        keyboard?.hide()
-                        focusManager.clearFocus()
-                    }),
-                    textStyle = androidx.compose.ui.text.TextStyle(fontSize = 18.sp),
-                    shape = RoundedCornerShape(14.dp)
+                        }
                 )
                 val dueNow = if (paidNow != null) (total - paidNow).coerceAtLeast(0) else total
                 Text(
-                    if (validCreditAmount) tr("Due after this payment: ₹$dueNow", "इस भुगतान के बाद बकाया: ₹$dueNow") else tr("Enter an amount from ₹0 to ₹$total.", "₹0 से ₹$total तक राशि लिखें।"),
+                    if (validCreditAmount) tr("Due after this payment: ₹$dueNow", "इस भुगतान के बाद बकाया: ₹$dueNow") else tr("Payments cannot exceed ₹$total.", "भुगतान ₹$total से अधिक नहीं हो सकता।"),
                     color = Color(0xFFC62828), fontSize = 15.sp, fontWeight = FontWeight.SemiBold
                 )
             }
@@ -1044,7 +1055,7 @@ fun BillScreen(
                       }
                       if (paidStatusSelected) {
                           Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                              listOf("Cash", "UPI", "Card").forEach { method ->
+                              listOf("Cash", "UPI", "Card", "Split").forEach { method ->
                                   if (paymentMode == method) Button(onClick = { onPaymentMode(method) }, modifier = Modifier.weight(1f).height(46.dp), contentPadding = PaddingValues(1.dp), shape = RoundedCornerShape(12.dp)) {
                                       Text(tr(method, method), fontSize = 14.sp, fontWeight = FontWeight.Bold)
                                   } else OutlinedButton(onClick = { onPaymentMode(method) }, modifier = Modifier.weight(1f).height(46.dp), contentPadding = PaddingValues(1.dp), shape = RoundedCornerShape(12.dp)) {
@@ -1053,8 +1064,14 @@ fun BillScreen(
                               }
                           }
                       }
+                      if (paymentMode == "Split") {
+                          Text(tr("Split the full bill across methods", "पूरे बिल का भुगतान तरीकों में बाँटें"), color = Muted, fontSize = 13.sp)
+                          SplitPaymentFields(splitCashAmount, splitUpiAmount, splitCardAmount, onSplitCashAmount, onSplitUpiAmount, onSplitCardAmount)
+                          if (splitPaidNow != total) Text(tr("Payment amounts must add up to ₹$total.", "भुगतान की राशि का कुल ₹$total होना चाहिए।"), color = Color(0xFFB42318), fontSize = 13.sp)
+                      }
                       if (isCredit && hasCreditPaymentReceived) {
-                          Text(tr("Received via", "राशि मिली via"), color = Muted, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                          if (!isSplitPayment) Text(tr("Received via", "राशि मिली via"), color = Muted, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                          if (!isSplitPayment) {
                           Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                               listOf("Cash", "UPI", "Card").forEach { method ->
                                   if (creditPaymentMethod == method) Button(onClick = { onCreditPaymentMethod(method) }, modifier = Modifier.weight(1f).height(46.dp), contentPadding = PaddingValues(1.dp)) {
@@ -1064,13 +1081,16 @@ fun BillScreen(
                                   }
                               }
                           }
+                          }
                       }
                   }
               }
           }
           Text(submitHint, Modifier.padding(horizontal = 4.dp), fontSize = 13.sp, color = if (canSubmit) Teal else Muted, maxLines = 1)
           Button(
-              onClick = onSave,
+              onClick = {
+                  if (editingExistingBill) showSaveChangesConfirmation = true else onSave()
+              },
               enabled = canSubmit,
               modifier = Modifier.fillMaxWidth().height(58.dp),
               shape = RoundedCornerShape(16.dp)
@@ -1078,9 +1098,41 @@ fun BillScreen(
               if (saving) CircularProgressIndicator(modifier = Modifier.size(22.dp), strokeWidth = 2.dp, color = Color.White)
               else Icon(if (orderMode) Icons.Rounded.ShoppingBag else Icons.AutoMirrored.Rounded.ReceiptLong, null)
               Spacer(Modifier.width(10.dp))
-              Text(if (orderMode) tr("Send order request", "ऑर्डर अनुरोध भेजें") else tr("Create bill", "बिल बनाएँ"), fontSize = 19.sp, fontWeight = FontWeight.Bold)
+              Text(if (orderMode) tr("Send order request", "ऑर्डर अनुरोध भेजें") else if (editingExistingBill) tr("Save changes", "बदलाव सहेजें") else tr("Create bill", "बिल बनाएँ"), fontSize = 19.sp, fontWeight = FontWeight.Bold)
           }
       }
+    }
+    if (showSaveChangesConfirmation) {
+        AlertDialog(
+            onDismissRequest = { showSaveChangesConfirmation = false },
+            title = { Text(tr("Save bill changes?", "बिल में बदलाव सहेजें?"), fontWeight = FontWeight.Bold) },
+            text = { Text(tr("This will update the saved bill, stock, and customer balance.", "इससे सेव किया हुआ बिल, स्टॉक और ग्राहक का बकाया अपडेट होगा।")) },
+            confirmButton = {
+                TextButton(onClick = {
+                    showSaveChangesConfirmation = false
+                    onSave()
+                }) { Text(tr("Save changes", "बदलाव सहेजें")) }
+            },
+            dismissButton = {
+                TextButton(onClick = { showSaveChangesConfirmation = false }) { Text(tr("Keep editing", "संपादन जारी रखें")) }
+            }
+        )
+    }
+    pendingRemoveItem?.let { item ->
+        AlertDialog(
+            onDismissRequest = { pendingRemoveItem = null },
+            title = { Text(tr("Remove item?", "सामान हटाएँ?"), fontWeight = FontWeight.Bold) },
+            text = { Text(tr("Remove ${item.product.name} from this bill?", "${item.product.name} को इस बिल से हटाएँ?")) },
+            confirmButton = {
+                TextButton(onClick = {
+                    onRemoveCartItem(item.product.sku)
+                    pendingRemoveItem = null
+                }) { Text(tr("Remove", "हटाएँ"), color = Color(0xFFB3261E)) }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingRemoveItem = null }) { Text(tr("Cancel", "रद्द करें")) }
+            }
+        )
     }
     if (editingPriceSku != null && editingPriceLine != null) {
         val editedUnitPrice = priceDraft.text.toIntOrNull()
@@ -1494,5 +1546,31 @@ fun BillScreen(
                 TextButton(onClick = { selectedProductDetails = null }) { Text(tr("Close", "बंद करें")) }
             }
         )
+    }
+}
+
+@Composable
+private fun SplitPaymentFields(
+    cash: String,
+    upi: String,
+    card: String,
+    onCash: (String) -> Unit,
+    onUpi: (String) -> Unit,
+    onCard: (String) -> Unit,
+    cashModifier: Modifier = Modifier
+) {
+    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        listOf(Triple("Cash", cash, onCash), Triple("UPI", upi, onUpi), Triple("Card", card, onCard)).forEach { (label, value, onChange) ->
+            OutlinedTextField(
+                value = value,
+                onValueChange = { onChange(it.filter(Char::isDigit)) },
+                modifier = Modifier.weight(1f).then(if (label == "Cash") cashModifier else Modifier),
+                placeholder = { Text(label, fontSize = 13.sp) },
+                singleLine = true,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                textStyle = androidx.compose.ui.text.TextStyle(fontSize = 15.sp),
+                shape = RoundedCornerShape(12.dp)
+            )
+        }
     }
 }

@@ -138,6 +138,9 @@ function dispatchApi_(request) {
       case 'createInvoice':
         result = withWriteLock_(function () { return createInvoice_(config, payload, user.email); });
         break;
+      case 'updateInvoice':
+        result = withWriteLock_(function () { return createInvoice_(config, payload, user.email, String(payload.invoiceNumber || '').trim()); });
+        break;
       default:
         throw apiError_('Unknown Sales App action.', 404);
     }
@@ -862,7 +865,7 @@ function listBills_(config, phone) {
       const total = Number(row['Invoice Total']);
       const paymentMode = String(row['Payment Mode'] || '').trim();
       return invoiceNumber && customerPhone.length >= 8 && Number.isFinite(total) && total > 0 &&
-        (itemsByInvoice[invoiceNumber] || 0) > 0 && ['Cash', 'UPI', 'Card', 'Credit'].includes(paymentMode) &&
+        (itemsByInvoice[invoiceNumber] || 0) > 0 && ['Cash', 'UPI', 'Card', 'Credit', 'Split'].includes(paymentMode) &&
         (!digits || customerPhone === digits);
     })
     .sort(function (a, b) { return b._rowNumber - a._rowNumber; })
@@ -887,6 +890,11 @@ function listBills_(config, phone) {
         discount: (invoiceLinesByInvoice[invoiceNumber] || []).filter(function (line) { return !line.voided; }).reduce(function (sum, line) { return sum + line.discount; }, 0),
         miscellaneousExtra: Number(row['Miscellaneous Extra'] || 0),
         paymentMode: String(row['Payment Mode'] || ''),
+        paymentBreakdown: (payments ? payments.rows : []).filter(function (payment) { return String(payment['Invoice #'] || '').trim() === invoiceNumber && !isVoidedPayment_(payment); }).reduce(function (map, payment) {
+          const method = String(payment['Payment Method'] || '').trim();
+          if (method) map[method] = (map[method] || 0) + Number(payment.Amount || 0);
+          return map;
+        }, {}),
         pdfUrl: String(row['Invoice File'] || ''),
         paid: Math.min(total, paid),
         due: voided ? 0 : Math.max(0, total - paid),
@@ -1439,14 +1447,14 @@ function invoicePriceQuantity_(quantity, measureQuantity, soldUnit, pricingUnit)
   return priced === sold ? Number(quantity || 0) : Number(measureQuantity || 0);
 }
 
-function createInvoice_(config, payload, userEmail) {
+function createInvoice_(config, payload, userEmail, editingInvoiceNumber) {
   const customerInput = payload.customer || {};
   const phone = String(customerInput.phone || '').trim();
   const name = String(customerInput.name || '').trim();
   const paymentMode = String(payload.paymentMode || '').trim();
   const items = payload.items;
   if (normalizedPhone_(phone).length < 8) throw apiError_('Enter a valid customer phone number.', 400);
-  if (!['Cash', 'UPI', 'Card', 'Credit'].includes(paymentMode)) throw apiError_('Choose Cash, UPI, Card, or Credit.', 400);
+  if (!['Cash', 'UPI', 'Card', 'Credit', 'Split'].includes(paymentMode)) throw apiError_('Choose Cash, UPI, Card, Credit, or Split.', 400);
   if (!Array.isArray(items) || items.length === 0 || items.length > 100) throw apiError_('Add between 1 and 100 clothes before saving the bill.', 400);
   if (items.some(function (item) { return !item || typeof item !== 'object' || !String(item.sku || '').trim(); })) {
     throw apiError_('One or more bill items are missing a cloth code. Remove the incomplete item and add it again.', 400);
@@ -1463,6 +1471,15 @@ function createInvoice_(config, payload, userEmail) {
   const invoices = tables['Sales Invoices'];
   const salesItems = tables['Sales Items'];
   const paymentTable = tables.Payments;
+  const existingInvoice = editingInvoiceNumber
+    ? invoices.rows.find(function (row) { return String(row['Invoice #'] || '').trim() === editingInvoiceNumber && String(row.Status || '').toUpperCase() !== 'VOIDED'; })
+    : null;
+  if (editingInvoiceNumber && !existingInvoice) throw apiError_('That saved bill is no longer active. Sync the bills and try again.', 404);
+  if (existingInvoice && !isCancellationWithinDays_(existingInvoice.Date, new Date(), 7)) throw apiError_('Bills can only be edited within 7 days of their date.', 409);
+  const oldActiveItems = editingInvoiceNumber ? salesItems.rows.filter(function (row) { return String(row['Invoice #'] || '').trim() === editingInvoiceNumber && String(row.Status || '').toUpperCase() !== 'VOIDED'; }) : [];
+  const oldActivePayments = editingInvoiceNumber ? paymentTable.rows.filter(function (row) { return String(row['Invoice #'] || '').trim() === editingInvoiceNumber && !isVoidedPayment_(row); }) : [];
+  const oldQuantityBySku = {};
+  oldActiveItems.forEach(function (row) { const sku = String(row.SKU || ''); oldQuantityBySku[sku] = (oldQuantityBySku[sku] || 0) + Number(row.Quantity || 0); });
   let customer = customers.rows.find(function (row) { return normalizedPhone_(row.Phone) === normalizedPhone_(phone); });
   const plans = [];
   if (!customer) {
@@ -1504,7 +1521,8 @@ function createInvoice_(config, payload, userEmail) {
     }
     const stock = Number(product['Current Stock']);
     if (!Number.isFinite(stock) || stock < 0) throw apiError_('Stock information is incomplete for ' + product['Product Name'] + '. Ask the manager to update Inventory.', 400);
-    if (quantity > stock) throw apiError_('Only ' + stock + ' units of ' + product['Product Name'] + ' are in stock.', 409);
+    const availableStock = stock + (oldQuantityBySku[String(product.SKU)] || 0);
+    if (quantity > availableStock) throw apiError_('Only ' + availableStock + ' units of ' + product['Product Name'] + ' are available to this bill.', 409);
     const submittedUnitPrice = item.unitPrice;
     const unitPrice = submittedUnitPrice === undefined || submittedUnitPrice === null || submittedUnitPrice === ''
       ? Number(product['Selling Price'])
@@ -1577,24 +1595,39 @@ function createInvoice_(config, payload, userEmail) {
     throw apiError_('Discount is too high. The bill total cannot be below the combined purchase cost of the items.', 400);
   }
   if (!String(customer['Customer Name'] || name || '').trim()) throw apiError_('Enter the customer name before saving this bill.', 400);
-  const amountReceived = paymentMode === 'Credit' ? Number(payload.amountReceived || 0) : total;
-  const paymentMethod = paymentMode === 'Credit' ? String(payload.paymentMethod || 'Cash').trim() : paymentMode;
+  const submittedPayments = paymentMode === 'Credit' || paymentMode === 'Split'
+    ? (Array.isArray(payload.payments) ? payload.payments : [])
+    : [];
+  const paymentParts = submittedPayments.map(function (payment) {
+    return { method: String(payment && payment.method || '').trim(), amount: Number(payment && payment.amount || 0) };
+  });
+  if (!paymentParts.length && paymentMode === 'Credit' && Number(payload.amountReceived || 0) > 0) {
+    paymentParts.push({ method: String(payload.paymentMethod || '').trim(), amount: Number(payload.amountReceived) });
+  }
+  if (!paymentParts.length && ['Cash', 'UPI', 'Card'].includes(paymentMode)) paymentParts.push({ method: paymentMode, amount: total });
+  if (paymentParts.some(function (payment) { return !['Cash', 'UPI', 'Card'].includes(payment.method) || !Number.isInteger(payment.amount) || payment.amount <= 0; })) {
+    throw apiError_('Each split payment must have a valid Cash, UPI, or Card amount.', 400);
+  }
+  const amountReceived = paymentMode === 'Credit' || paymentMode === 'Split'
+    ? paymentParts.reduce(function (sum, payment) { return sum + payment.amount; }, 0)
+    : total;
+  const paymentMethod = paymentMode === 'Credit' || paymentMode === 'Split' ? 'Split' : paymentMode;
   if (!Number.isInteger(amountReceived) || amountReceived < 0 || amountReceived > total) {
     throw apiError_('Amount received must be between ₹0 and the bill total of ₹' + total + '.', 400);
   }
-  if (amountReceived > 0 && !['Cash', 'UPI', 'Card'].includes(paymentMethod)) throw apiError_('Choose Cash, UPI, or Card for the amount received.', 400);
+  if (paymentMode === 'Split' && amountReceived !== total) throw apiError_('Split payment amounts must add up to the bill total of ₹' + total + '.', 400);
+  if (paymentMode === 'Credit' && (amountReceived <= 0 || amountReceived >= total)) throw apiError_('For Due / credit, enter a payment greater than zero and less than the bill total.', 400);
   const due = total - amountReceived;
   const savedPaymentMode = due > 0 ? 'Credit' : paymentMethod;
   // Reserve all bill, item, and payment rows before writing the transaction.
-  const invoiceRow = nextFreeRow_(invoices);
+  const invoiceRow = existingInvoice ? existingInvoice._rowNumber : nextFreeRow_(invoices);
   const salesRows = nextFreeRows_(salesItems, resolvedLines.length);
-  const paymentRow = amountReceived > 0 ? nextFreeRow_(paymentTable) : 0;
-  const receiptNumber = amountReceived > 0 ? newId_('RCPT') : '';
-  const number = invoiceNumber_();
+  const paymentRows = amountReceived > 0 ? nextFreeRows_(paymentTable, paymentParts.length) : [];
+  const number = existingInvoice ? editingInvoiceNumber : invoiceNumber_();
   const date = Utilities.formatDate(new Date(), APP.timeZone, 'yyyy-MM-dd');
   const customerSummary = { name: name || String(customer['Customer Name']), phone: phone };
   try {
-    plans.push({
+    if (!existingInvoice) plans.push({
       title: 'Sales Invoices', table: invoices, rowNumber: invoiceRow,
       record: {
         'Invoice #': number,
@@ -1613,19 +1646,28 @@ function createInvoice_(config, payload, userEmail) {
         record: { 'Invoice #': number, SKU: line.sku, Quantity: line.quantity, 'Unit Price': line.unitPrice, Discount: line.discount, Status: 'ACTIVE', Unit: line.unit, 'Pricing Unit': line.pricingUnit, 'Measure Quantity': line.measureQuantity || '' },
       });
     });
-    if (amountReceived > 0) {
+    paymentParts.forEach(function (part, index) {
       plans.push({
-        title: 'Payments', table: paymentTable, rowNumber: paymentRow,
+        title: 'Payments', table: paymentTable, rowNumber: paymentRows[index],
         record: {
           'Payment ID': newId_('PAY'), Date: Utilities.formatDate(new Date(), APP.timeZone, 'yyyy-MM-dd HH:mm:ss'),
           'Customer ID': String(customer['Customer ID']), 'Customer Phone': phone,
-          'Invoice #': number, Amount: amountReceived, 'Payment Method': paymentMethod,
-          'Received By': userEmail, Notes: 'Initial payment at bill creation', 'Receipt #': receiptNumber, Status: 'ACTIVE',
+          'Invoice #': number, Amount: part.amount, 'Payment Method': part.method,
+          'Received By': userEmail, Notes: 'Initial payment at bill creation', 'Receipt #': newId_('RCPT'), Status: 'ACTIVE',
         },
       });
+    });
+    const cellPlans = [];
+    if (existingInvoice) {
+      oldActiveItems.forEach(function (row) { cellPlans.push({ table: salesItems, rowNumber: row._rowNumber, header: 'Status', value: 'VOIDED' }); });
+      oldActivePayments.forEach(function (row) { cellPlans.push({ table: paymentTable, rowNumber: row._rowNumber, header: 'Status', value: 'VOIDED' }); });
+      [['Customer ID', customer['Customer ID']], ['Customer Phone', phone], ['Payment Mode', savedPaymentMode], ['Invoice File', ''], ['Status', 'ACTIVE'], ['Miscellaneous Extra', miscellaneousExtra]].forEach(function (entry) {
+        if (invoices.headers.indexOf(entry[0]) >= 0) cellPlans.push({ table: invoices, rowNumber: invoiceRow, header: entry[0], value: entry[1] });
+      });
     }
-    writeRecords_(config, plans, ['Inventory', 'Customers', 'Sales Invoices', 'Sales Items', 'Payments']);
-    return { invoiceNumber: number, customer: customerSummary, items: resolvedLines, subtotal: subtotal, discount: billDiscount, miscellaneousExtra: miscellaneousExtra, total: total, paid: amountReceived, due: due, paymentMode: savedPaymentMode, pdfUrl: '' };
+    writeRecords_(config, plans, ['Inventory', 'Customers', 'Sales Invoices', 'Sales Items', 'Payments'], cellPlans);
+    const paymentBreakdown = paymentParts.reduce(function (map, payment) { map[payment.method] = (map[payment.method] || 0) + payment.amount; return map; }, {});
+    return { invoiceNumber: number, customer: customerSummary, items: resolvedLines, subtotal: subtotal, discount: billDiscount, miscellaneousExtra: miscellaneousExtra, total: total, paid: amountReceived, due: due, paymentMode: savedPaymentMode === 'Credit' ? 'Credit' : paymentMode === 'Split' ? 'Split' : paymentMethod, paymentBreakdown: paymentBreakdown, pdfUrl: '' };
   } catch (error) {
     throw error;
   }
@@ -1699,7 +1741,7 @@ function nextFreeRows_(table, count) {
   return available;
 }
 
-function writeRecords_(config, rowPlans, affectedTables) {
+function writeRecords_(config, rowPlans, affectedTables, cellPlans) {
   // Refill formulas only in rows written by this transaction. Rewriting every
   // formula row on every sale makes Sheets recalculate the whole workbook and
   // needlessly delays the bill response. Existing formulas recalculate from
@@ -1719,6 +1761,11 @@ function writeRecords_(config, rowPlans, affectedTables) {
         },
       });
     });
+  });
+  (cellPlans || []).forEach(function (plan) {
+    const columnIndex = plan.table.headers.indexOf(plan.header);
+    if (columnIndex < 0) throw apiError_('Shop is missing the ' + plan.header + ' column.', 500);
+    requests.push(updateCellsRequest_(plan.table, plan.rowNumber, columnIndex, columnIndex + 1, [{ userEnteredValue: cellValue_(plan.value) }]));
   });
   if (requests.length) Sheets.Spreadsheets.batchUpdate({ requests: requests }, config.spreadsheetId);
 }
@@ -1817,16 +1864,16 @@ function buildInvoicePdf_(invoice, customer, lines) {
     const pricedMeasure = normalizedPricingUnit_(line.pricingUnit) || unit;
     const quantityLabel = pricedMeasure !== unit ? Number(line.quantity) + quantityUnit + ' · ' + Number(line.measureQuantity) + (pricedMeasure === 'KG' ? ' kg' : pricedMeasure === 'METRE' ? ' m' : ' pcs') : Number(line.quantity) + quantityUnit;
     const priceUnit = pricedMeasure === 'PIECE' ? ' each' : ' / ' + (pricedMeasure === 'KG' ? 'kg' : 'm');
-    return '<tr><td class="item">' + escape(line.name) + '</td><td class="num">' + quantityLabel + '</td><td class="num">' + money(line.unitPrice) + priceUnit + '</td><td class="num">' + money(line.lineTotal) + '</td></tr>';
+    return '<tr><td class="item">' + escape(line.name) + '</td><td class="sku">' + escape(line.sku || '') + '</td><td class="num">' + quantityLabel + '</td><td class="num">' + money(line.unitPrice) + priceUnit + '</td><td class="num">' + money(line.lineTotal) + '</td></tr>';
   }).join('');
   const logo = '<svg class="brand-mark" viewBox="0 0 100 74" role="img" aria-label="Avani Suto logo"><path fill="#102f50" d="M8 67 38 8c3-6 10-6 13 0l26 59H60L43 28 24 67Z"/><path fill="#df713f" d="m44 7 8 1 28 59H65L49 32 39 51 31 55Z"/><path fill="#102f50" d="M22 47 63 39l7 12-54 9Z"/><path fill="#df713f" d="M66 58h15l4 8H70Z"/></svg>';
   const html = '<!doctype html><html><head><meta charset="utf-8"><style>' +
-    '@page{size:A5 portrait;margin:12mm 14mm 20mm}html{-webkit-print-color-adjust:exact;print-color-adjust:exact}*{box-sizing:border-box}body{font-family:Arial,sans-serif;color:#1d2936;font-size:10pt;margin:0}.invoice{position:relative;z-index:1;min-height:170mm}.top{display:flex;justify-content:space-between;align-items:flex-start;min-height:26mm}.brand{width:42%;text-align:center}.brand-mark{display:block;width:28mm;height:20mm;margin:0 auto 1mm}.brand-name{font-family:Georgia,serif;font-size:13pt;letter-spacing:1.1px;color:#102f50}.number{text-align:right;padding-top:2mm}.number-label{font-size:9pt;font-weight:bold;color:#596574;letter-spacing:.5px}.number-value{font-size:12pt;margin-top:2mm;white-space:nowrap}.title{font-family:Georgia,serif;color:#102f50;font-size:43pt;line-height:1;font-weight:bold;margin:1mm 0 3mm;letter-spacing:.3px}.date{display:flex;gap:10px;font-size:11pt;margin:0 0 6mm}.date b{font-weight:bold}.parties{display:flex;gap:10mm;margin-bottom:5mm}.party{width:50%;line-height:1.3}.party h2{font-size:12pt;margin:0 0 1mm;color:#202a35}.party .name{font-size:11pt;margin:0 0 1mm}.party .details{font-size:10pt;color:#556170;margin:0}.items{width:100%;border-collapse:collapse;table-layout:fixed;margin:0 0 2mm}.items th{background:#e9edef;font-weight:bold;text-align:left;padding:2mm 2.5mm;font-size:10pt}.items td{padding:2.5mm 2.5mm;border-bottom:1px solid #d1d8dd;font-size:10pt;vertical-align:top}.items .item{width:38%;overflow-wrap:anywhere}.items .qty{width:14%}.items .price{width:24%}.items .amount{width:24%}.num{text-align:right;white-space:nowrap}.total-row{display:flex;justify-content:flex-end;align-items:center;gap:12mm;border-bottom:1px solid #cbd3da;padding:1.5mm 2mm;font-size:10.5pt;font-weight:bold}.total-row strong{color:#102f50;font-size:13pt}.total-row.final{padding:2mm 2mm 2.5mm;font-size:13pt}.total-row.final strong{font-size:16pt}.payment{display:flex;justify-content:space-between;align-items:center;position:relative;padding:4mm 0 1mm;min-height:23mm}.payment-details{line-height:1.65;font-size:10.5pt}.payment-details b{display:inline-block;min-width:34mm}.stamp{border:2px solid ' + statusColor + ';border-radius:5px;color:' + statusColor + ';font-size:18pt;font-weight:bold;letter-spacing:1.5px;padding:1mm 5mm;transform:rotate(-10deg);margin-right:3mm}.thanks{font-size:10pt;color:#566372;margin-top:4mm}.footer-wave{position:absolute;left:-14mm;bottom:-20mm;width:148mm;height:25mm;z-index:-1}.items thead{display:table-header-group}.items tr{page-break-inside:avoid;break-inside:avoid}.total-row,.payment,.thanks{page-break-inside:avoid;break-inside:avoid}' +
+    '@page{size:A5 portrait;margin:12mm 14mm 20mm}html{-webkit-print-color-adjust:exact;print-color-adjust:exact}*{box-sizing:border-box}body{font-family:Arial,sans-serif;color:#1d2936;font-size:10pt;margin:0}.invoice{position:relative;z-index:1;min-height:170mm}.top{display:flex;justify-content:space-between;align-items:flex-start;min-height:26mm}.brand{width:42%;text-align:center}.brand-mark{display:block;width:28mm;height:20mm;margin:0 auto 1mm}.brand-name{font-family:Georgia,serif;font-size:13pt;letter-spacing:1.1px;color:#102f50}.number{text-align:right;padding-top:2mm}.number-label{font-size:9pt;font-weight:bold;color:#596574;letter-spacing:.5px}.number-value{font-size:12pt;margin-top:2mm;white-space:nowrap}.title{font-family:Georgia,serif;color:#102f50;font-size:43pt;line-height:1;font-weight:bold;margin:1mm 0 3mm;letter-spacing:.3px}.date{display:flex;gap:10px;font-size:11pt;margin:0 0 6mm}.date b{font-weight:bold}.parties{display:flex;gap:10mm;margin-bottom:5mm}.party{width:50%;line-height:1.3}.party h2{font-size:12pt;margin:0 0 1mm;color:#202a35}.party .name{font-size:11pt;margin:0 0 1mm}.party .details{font-size:10pt;color:#556170;margin:0}.items{width:100%;border-collapse:collapse;table-layout:fixed;margin:0 0 2mm}.items th{background:#e9edef;font-weight:bold;text-align:left;padding:2mm 2.5mm;font-size:10pt}.items td{padding:4mm 2.5mm;border-bottom:1px solid #d1d8dd;font-size:10pt;vertical-align:middle}.items .item{width:29%;overflow-wrap:anywhere;font-weight:bold}.items .sku{width:18%;font-size:10pt;font-weight:normal;overflow-wrap:anywhere}.items .qty{width:14%}.items .price{width:21%}.items .amount{width:18%}.num{text-align:right;white-space:nowrap}.total-row{display:flex;justify-content:flex-end;align-items:center;gap:12mm;border-bottom:1px solid #cbd3da;padding:1.5mm 2mm;font-size:10.5pt;font-weight:bold}.total-row strong{color:#102f50;font-size:13pt}.total-row.final{padding:2mm 2mm 2.5mm;font-size:13pt}.total-row.final strong{font-size:16pt}.payment{display:flex;justify-content:space-between;align-items:center;position:relative;padding:4mm 0 1mm;min-height:23mm}.payment-details{line-height:1.65;font-size:10.5pt}.payment-details b{display:inline-block;min-width:34mm}.stamp{border:2px solid ' + statusColor + ';border-radius:5px;color:' + statusColor + ';font-size:18pt;font-weight:bold;letter-spacing:1.5px;padding:1mm 5mm;transform:rotate(-10deg);margin-right:3mm}.thanks{font-size:10pt;color:#566372;margin-top:4mm}.footer-wave{position:absolute;left:-14mm;bottom:-20mm;width:148mm;height:25mm;z-index:-1}.items thead{display:table-header-group}.items tr{page-break-inside:avoid;break-inside:avoid}.total-row,.payment,.thanks{page-break-inside:avoid;break-inside:avoid}' +
     '</style></head><body><main class="invoice">' +
     '<header class="top"><div class="brand">' + logo + '<div class="brand-name">AVANI SUTO</div></div><div class="number"><div class="number-label">INVOICE NO.</div><div class="number-value">' + escape(invoice.number) + '</div></div></header>' +
     '<h1 class="title">INVOICE</h1><p class="date"><b>Date</b><span>' + escape(dateLabel) + '</span></p>' +
     '<section class="parties"><div class="party"><h2>Billed to</h2><p class="name">' + escape(customer.name || 'Walk-in customer') + '</p><p class="details">' + escape(customer.phone || '') + '</p></div><div class="party"><h2>From</h2><p class="name"><b>Avani Suto</b></p><p class="details">Main Road, Ward No 11<br>Simri Bakhtiarpur<br>Saharsa-852127, Bihar</p></div></section>' +
-    '<table class="items"><thead><tr><th class="item">Item</th><th class="qty num">Quantity</th><th class="price num">Price</th><th class="amount num">Amount</th></tr></thead><tbody>' + bodyRows + '</tbody></table>' +
+    '<table class="items"><thead><tr><th class="item">Item</th><th class="sku">SKU</th><th class="qty num">Quantity</th><th class="price num">Price</th><th class="amount num">Amount</th></tr></thead><tbody>' + bodyRows + '</tbody></table>' +
     (invoice.discount > 0 || invoice.miscellaneousExtra > 0 ? '<div class="total-row"><span>Subtotal</span><strong>' + money(invoice.subtotal) + '</strong></div>' + (invoice.discount > 0 ? '<div class="total-row"><span>Discount</span><strong>− ' + money(invoice.discount) + '</strong></div>' : '') + (invoice.miscellaneousExtra > 0 ? '<div class="total-row"><span>Miscellaneous extra</span><strong>+ ' + money(invoice.miscellaneousExtra) + '</strong></div>' : '') : '') +
     '<div class="total-row final"><span>Total</span><strong>' + money(invoice.total) + '</strong></div>' +
     '<section class="payment"><div class="payment-details"><div><b>Payment method</b> ' + escape(invoice.paymentMode) + '</div><div><b>Amount paid</b> ' + money(invoice.paid) + '</div><div><b>Balance due</b> ' + money(invoice.due) + '</div></div><div class="stamp">' + status + '</div></section>' +

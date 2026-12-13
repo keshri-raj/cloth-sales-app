@@ -43,7 +43,8 @@ data class CreatedProduct(val sku: String, val name: String, val price: Int, val
 data class CreatedInvoice(
     val invoiceNumber: String, val total: Int, val pdfUrl: String, val paid: Int, val due: Int,
     val paymentMode: String, val subtotal: Int, val discount: Int, val items: List<InvoiceLine>,
-    val miscellaneousExtra: Int = 0
+    val miscellaneousExtra: Int = 0,
+    val paymentBreakdown: Map<String, Int> = emptyMap()
 )
 data class InvoicePdf(val fileName: String, val mimeType: String, val bytes: ByteArray)
 data class InvoiceLine(
@@ -74,7 +75,8 @@ data class ShopInvoice(
     val items: List<InvoiceLine> = emptyList(),
     val subtotal: Int = 0,
     val discount: Int = 0,
-    val miscellaneousExtra: Int = 0
+    val miscellaneousExtra: Int = 0,
+    val paymentBreakdown: Map<String, Int> = emptyMap()
 )
 data class PaymentReceipt(
     val id: String,
@@ -307,7 +309,10 @@ class ShopApiClient(baseUrl: String) {
                 items = invoiceItems,
                 subtotal = row.optDouble("subtotal", 0.0).toInt(),
                 discount = row.optDouble("discount", 0.0).toInt(),
-                miscellaneousExtra = row.optDouble("miscellaneousExtra", 0.0).toInt()
+                miscellaneousExtra = row.optDouble("miscellaneousExtra", 0.0).toInt(),
+                paymentBreakdown = row.optJSONObject("paymentBreakdown")?.let { breakdown ->
+                    mapOf("Cash" to breakdown.optDouble("Cash").toInt(), "UPI" to breakdown.optDouble("UPI").toInt(), "Card" to breakdown.optDouble("Card").toInt()).filterValues { it > 0 }
+                } ?: emptyMap()
             )
         }
     }
@@ -418,7 +423,9 @@ class ShopApiClient(baseUrl: String) {
         amountReceived: Int,
         paymentMethod: String,
         discountValue: Double,
-        miscellaneousExtra: Int
+        miscellaneousExtra: Int,
+        splitPayments: Map<String, Int> = emptyMap(),
+        invoiceNumber: String? = null
     ): CreatedInvoice {
         val lineItems = JSONArray()
         items.forEach { line ->
@@ -439,10 +446,14 @@ class ShopApiClient(baseUrl: String) {
             .put("paymentMode", paymentMode)
             .put("amountReceived", amountReceived)
             .put("paymentMethod", paymentMethod)
+            .put("payments", JSONArray().apply {
+                splitPayments.forEach { (method, amount) -> if (amount > 0) put(JSONObject().put("method", method).put("amount", amount)) }
+            })
             .put("discountValue", discountValue)
             .put("miscellaneousExtra", miscellaneousExtra)
             .put("items", lineItems)
-        val row = request("createInvoice", idToken, body)
+        if (!invoiceNumber.isNullOrBlank()) body.put("invoiceNumber", invoiceNumber)
+        val row = request(if (invoiceNumber.isNullOrBlank()) "createInvoice" else "updateInvoice", idToken, body)
         val createdItems = mutableListOf<InvoiceLine>()
         val responseItems = row.optJSONArray("items") ?: JSONArray()
         for (index in 0 until responseItems.length()) {
@@ -461,7 +472,10 @@ class ShopApiClient(baseUrl: String) {
             row.optString("invoiceNumber"), row.optDouble("total").toInt(), row.optString("pdfUrl"),
             row.optDouble("paid").toInt(), row.optDouble("due").toInt(), row.optString("paymentMode"),
             row.optDouble("subtotal").toInt(), row.optDouble("discount").toInt(), createdItems,
-            row.optDouble("miscellaneousExtra").toInt()
+            row.optDouble("miscellaneousExtra").toInt(),
+            row.optJSONObject("paymentBreakdown")?.let { breakdown ->
+                mapOf("Cash" to breakdown.optDouble("Cash").toInt(), "UPI" to breakdown.optDouble("UPI").toInt(), "Card" to breakdown.optDouble("Card").toInt()).filterValues { it > 0 }
+            } ?: emptyMap()
         )
     }
 

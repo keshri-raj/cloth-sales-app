@@ -35,6 +35,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -88,9 +89,12 @@ fun SearchScreen(
     imageLoader: suspend (String) -> ByteArray?,
     onScan: () -> Unit,
     onProductQr: (Product) -> Unit,
-    onAddToBill: (Product) -> Unit
+    onAddToBill: (Product) -> Unit,
+    onAddSelected: (List<Product>) -> Unit
 ) {
     var selectedProduct by remember { mutableStateOf<Product?>(null) }
+    var multiSelect by remember { mutableStateOf(false) }
+    var selectedSkus by remember { mutableStateOf(setOf<String>()) }
     val keyboard = LocalSoftwareKeyboardController.current
     val results = (if (query.isBlank()) products else products.filter {
             it.name.contains(query, ignoreCase = true) || it.sku.contains(query, ignoreCase = true)
@@ -124,18 +128,33 @@ fun SearchScreen(
             },
             shape = RoundedCornerShape(16.dp)
         )
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+            TextButton(onClick = {
+                multiSelect = !multiSelect
+                selectedSkus = emptySet()
+            }) { Text(if (multiSelect) tr("Cancel selection", "चयन रद्द करें") else tr("Select multiple", "कई चुनें")) }
+        }
         Spacer(Modifier.height(10.dp))
-        LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp), contentPadding = PaddingValues(bottom = 18.dp)) {
+        LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp), contentPadding = PaddingValues(bottom = 18.dp)) {
             items(results, key = { it.sku }) { product ->
                 BillSearchProductCard(
                     product = product,
                     orderMode = orderMode,
                     imageLoader = imageLoader,
+                    multiSelect = multiSelect,
+                    selected = product.sku in selectedSkus,
+                    onToggle = { selected -> selectedSkus = if (selected) selectedSkus + product.sku else selectedSkus - product.sku },
                     onAdd = { onAddToBill(product) },
                     onDetails = { keyboard?.hide(); selectedProduct = product }
                 )
             }
             if (results.isEmpty()) item { Text(tr("No cloth found. Try another name or code.", "कपड़ा नहीं मिला। दूसरा नाम या कोड आज़माएँ।"), color = Muted, fontSize = 17.sp, modifier = Modifier.padding(8.dp)) }
+        }
+        if (multiSelect && selectedSkus.isNotEmpty()) {
+            Button(
+                onClick = { onAddSelected(results.filter { it.sku in selectedSkus }) },
+                modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp)
+            ) { Text(tr("Add selected (${selectedSkus.size})", "चुने हुए जोड़ें (${selectedSkus.size})")) }
         }
     }
     selectedProduct?.let { product ->
@@ -209,11 +228,14 @@ fun BillSearchProductCard(
     product: Product,
     orderMode: Boolean,
     imageLoader: suspend (String) -> ByteArray?,
+    multiSelect: Boolean,
+    selected: Boolean,
+    onToggle: (Boolean) -> Unit,
     onAdd: () -> Unit,
     onDetails: () -> Unit
 ) {
     Card(
-        onClick = onDetails,
+        onClick = { if (multiSelect) { if (orderMode || product.stock > 0) onToggle(!selected) } else onDetails() },
         shape = RoundedCornerShape(16.dp),
         colors = CardDefaults.cardColors(containerColor = Color.White),
         border = BorderStroke(1.dp, Color(0xFFE1E8E7))
@@ -257,17 +279,13 @@ fun BillSearchProductCard(
                     }
                 }
             }
-            IconButton(
+            if (multiSelect) Checkbox(checked = selected, onCheckedChange = onToggle, enabled = orderMode || product.stock > 0)
+            else IconButton(
                 onClick = onAdd,
                 enabled = orderMode || product.stock > 0,
                 modifier = Modifier.size(48.dp).background(if (orderMode || product.stock > 0) ClothActionBlue else Color(0xFFE7E9EC), CircleShape)
             ) {
-                Icon(
-                    Icons.Rounded.Add,
-                    contentDescription = if (orderMode) tr("Add to order", "ऑर्डर में जोड़ें") else tr("Add to bill", "बिल में जोड़ें"),
-                    tint = if (orderMode || product.stock > 0) Ink else Muted,
-                    modifier = Modifier.size(26.dp)
-                )
+                Icon(Icons.Rounded.Add, contentDescription = if (orderMode) tr("Add to order", "ऑर्डर में जोड़ें") else tr("Add to bill", "बिल में जोड़ें"), tint = if (orderMode || product.stock > 0) Ink else Muted, modifier = Modifier.size(26.dp))
             }
         }
     }

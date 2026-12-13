@@ -44,6 +44,9 @@ object BillPdfShare {
             if (bill.date.isNotBlank()) append("Date: ${bill.date}\n")
             append("Total: ₹${bill.total}\n")
             append("Amount paid: ₹${bill.paid}\n")
+            if (bill.paymentBreakdown.isNotEmpty()) {
+                append("Payment split: ${bill.paymentBreakdown.entries.joinToString(" · ") { "${it.key} ₹${it.value}" }}\n")
+            }
             append("Amount due: ₹${bill.due}\n")
             append("Payment: ${bill.paymentMode}")
         }

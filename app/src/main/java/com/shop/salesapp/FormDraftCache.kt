@@ -40,7 +40,10 @@ internal data class BillFormDraft(
     val miscellaneousExtraValue: String = "",
     val miscellaneousExtraEnabled: Boolean = false,
     val creditAmountReceived: String = "",
-    val creditPaymentMethod: String = ""
+    val creditPaymentMethod: String = "",
+    val splitCashAmount: String = "",
+    val splitUpiAmount: String = "",
+    val splitCardAmount: String = ""
 )
 
 internal object OrderFormDraftCache {
@@ -232,7 +235,10 @@ internal object BillFormDraftCache {
                 miscellaneousExtraValue = root.optString("miscellaneousExtraValue"),
                 miscellaneousExtraEnabled = root.optBoolean("miscellaneousExtraEnabled", false),
                 creditAmountReceived = root.optString("creditAmountReceived").takeUnless { it == "0" }.orEmpty(),
-                creditPaymentMethod = root.optString("creditPaymentMethod")
+                creditPaymentMethod = root.optString("creditPaymentMethod"),
+                splitCashAmount = root.optString("splitCashAmount"),
+                splitUpiAmount = root.optString("splitUpiAmount"),
+                splitCardAmount = root.optString("splitCardAmount")
             )
         }.getOrNull()
     }
@@ -242,7 +248,7 @@ internal object BillFormDraftCache {
             draft.customerAddress.isBlank() && draft.items.isEmpty() && draft.paymentMode.isBlank() &&
             draft.discountValue.isBlank() && !draft.discountEnabled && draft.creditAmountReceived.isBlank() &&
             draft.miscellaneousExtraValue.isBlank() && !draft.miscellaneousExtraEnabled &&
-            draft.creditPaymentMethod.isBlank()
+            draft.creditPaymentMethod.isBlank() && draft.splitCashAmount.isBlank() && draft.splitUpiAmount.isBlank() && draft.splitCardAmount.isBlank()
         ) {
             clear(context)
             return
@@ -285,6 +291,9 @@ internal object BillFormDraftCache {
             .put("miscellaneousExtraEnabled", draft.miscellaneousExtraEnabled)
             .put("creditAmountReceived", draft.creditAmountReceived)
             .put("creditPaymentMethod", draft.creditPaymentMethod)
+            .put("splitCashAmount", draft.splitCashAmount)
+            .put("splitUpiAmount", draft.splitUpiAmount)
+            .put("splitCardAmount", draft.splitCardAmount)
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString(KEY_BILL, root.toString()).apply()
     }
 

@@ -243,8 +243,12 @@ internal fun SalesApp(operationScope: CoroutineScope) {
     var customerSearching by remember { mutableStateOf(false) }
     var customerMatches by remember { mutableStateOf<List<ShopCustomer>>(emptyList()) }
     var paymentMode by remember { mutableStateOf("") }
+    var editingInvoiceNumber by remember { mutableStateOf<String?>(null) }
     var creditAmountReceived by remember { mutableStateOf("") }
     var creditPaymentMethod by remember { mutableStateOf("") }
+    var splitCashAmount by remember { mutableStateOf("") }
+    var splitUpiAmount by remember { mutableStateOf("") }
+    var splitCardAmount by remember { mutableStateOf("") }
     var billDiscountValue by remember { mutableStateOf("") }
     var billDiscountEnabled by remember { mutableStateOf(false) }
     var billMiscellaneousExtraValue by remember { mutableStateOf("") }
@@ -414,7 +418,10 @@ internal fun SalesApp(operationScope: CoroutineScope) {
                 miscellaneousExtraValue = billMiscellaneousExtraValue,
                 miscellaneousExtraEnabled = billMiscellaneousExtraEnabled,
                 creditAmountReceived = creditAmountReceived,
-                creditPaymentMethod = creditPaymentMethod
+                creditPaymentMethod = creditPaymentMethod,
+                splitCashAmount = splitCashAmount,
+                splitUpiAmount = splitUpiAmount,
+                splitCardAmount = splitCardAmount
             )
         )
     }
@@ -455,7 +462,7 @@ internal fun SalesApp(operationScope: CoroutineScope) {
     fun persistCurrentDraft() {
         when (screen) {
             Screen.PlaceOrder -> saveOrderDraft()
-            Screen.Bill -> saveBillDraft()
+            Screen.Bill -> if (editingInvoiceNumber == null) saveBillDraft()
             Screen.AddProduct -> if (createdQrSku == null) saveNewClothDraft()
             else -> Unit
         }
@@ -480,7 +487,25 @@ internal fun SalesApp(operationScope: CoroutineScope) {
     }
 
     fun restoreBillDraft() {
-        val draft = BillFormDraftCache.load(context)
+        editingInvoiceNumber = null
+        val savedDraft = BillFormDraftCache.load(context)
+        val draftIsSavedBillCopy = savedDraft != null && bills.any { savedBill ->
+            val savedItems = savedBill.items.filterNot { it.voided }
+            CustomerCache.normalizePhone(savedBill.phone) == CustomerCache.normalizePhone(savedDraft.customerPhone) &&
+                savedItems.size == savedDraft.items.size &&
+                savedItems.all { savedLine ->
+                    val draftLine = savedDraft.items.firstOrNull { it.product.sku == savedLine.sku }
+                    draftLine != null &&
+                        draftLine.quantity == savedLine.quantity &&
+                        draftLine.unitPrice == savedLine.unitPrice &&
+                        (!savedLine.requiresMeasuredQuantity() ||
+                            kotlin.math.abs((draftLine.measureQuantity ?: 0.0) - savedLine.measureQuantity) < 0.001)
+                } &&
+                (savedDraft.discountValue.toIntOrNull() ?: 0) == savedBill.discount &&
+                (savedDraft.miscellaneousExtraValue.toIntOrNull() ?: 0) == savedBill.miscellaneousExtra
+        }
+        if (draftIsSavedBillCopy) BillFormDraftCache.clear(context)
+        val draft = savedDraft.takeUnless { draftIsSavedBillCopy }
         customerPhone = draft?.customerPhone.orEmpty()
         val normalizedDraftPhone = CustomerCache.normalizePhone(customerPhone)
         val matchedCustomer = cachedCustomers.firstOrNull {
@@ -500,6 +525,16 @@ internal fun SalesApp(operationScope: CoroutineScope) {
         billMiscellaneousExtraEnabled = draft?.miscellaneousExtraEnabled ?: false
         creditAmountReceived = draft?.creditAmountReceived?.takeUnless { it == "0" }.orEmpty()
         creditPaymentMethod = draft?.creditPaymentMethod.orEmpty()
+        splitCashAmount = draft?.splitCashAmount.orEmpty()
+        splitUpiAmount = draft?.splitUpiAmount.orEmpty()
+        splitCardAmount = draft?.splitCardAmount.orEmpty()
+        if (draft?.creditAmountReceived?.isNotBlank() == true && splitCashAmount.isBlank() && splitUpiAmount.isBlank() && splitCardAmount.isBlank()) {
+            when (draft.creditPaymentMethod) {
+                "UPI" -> splitUpiAmount = draft.creditAmountReceived
+                "Card" -> splitCardAmount = draft.creditAmountReceived
+                else -> splitCashAmount = draft.creditAmountReceived
+            }
+        }
         orderMode = false
     }
 
@@ -534,7 +569,7 @@ internal fun SalesApp(operationScope: CoroutineScope) {
                 delay(300)
                 saveOrderDraft()
             }
-            Screen.Bill -> {
+            Screen.Bill -> if (editingInvoiceNumber == null) {
                 delay(300)
                 saveBillDraft()
             }
@@ -573,6 +608,7 @@ internal fun SalesApp(operationScope: CoroutineScope) {
     fun navigateBack() {
         persistCurrentDraft()
         dismissKeyboard()
+        if (screen == Screen.Bill && editingInvoiceNumber != null) editingInvoiceNumber = null
         screen = if (backStack.isNotEmpty()) backStack.removeAt(backStack.lastIndex) else Screen.Home
         selectedTab = when (screen) {
             Screen.BillCenter, Screen.Bill, Screen.Bills -> 0
@@ -1772,12 +1808,31 @@ internal fun SalesApp(operationScope: CoroutineScope) {
                     onAddToBill = { product ->
                         val index = cart.indexOfFirst { it.product.sku == product.sku }
                         val step = if (product.fractionalQuantity) 0.1 else 1.0
-                        if (index >= 0) cart[index] = cart[index].copy(quantity = if (orderMode) cart[index].quantity + step else (cart[index].quantity + step).coerceAtMost(product.stock), measureQuantity = if (product.requiresMeasuredQuantity()) null else cart[index].measureQuantity)
+                        if (index >= 0) cart[index] = cart[index].copy(quantity = if (orderMode) cart[index].quantity + step else (cart[index].quantity + step).coerceAtMost(product.stock))
                         else cart.add(cartLineForAddedProduct(product, if (orderMode) step else minOf(step, product.stock)))
                         if (!orderMode) billShouldScrollToDiscount = true
                         if (orderMode) {
                             navigateBack()
                         } else {
+                            if (backStack.lastOrNull() == Screen.Bill) backStack.removeAt(backStack.lastIndex)
+                            else if (screen != Screen.Bill) backStack.add(screen)
+                            selectedTab = 0
+                            screen = Screen.Bill
+                        }
+                    },
+                    onAddSelected = { selectedProducts ->
+                        selectedProducts.forEach { product ->
+                            val index = cart.indexOfFirst { it.product.sku == product.sku }
+                            val step = if (product.fractionalQuantity) 0.1 else 1.0
+                            if (index >= 0) {
+                                val line = cart[index]
+                                cart[index] = line.copy(
+                                    quantity = if (orderMode) line.quantity + step else (line.quantity + step).coerceAtMost(product.stock),
+                                )
+                            } else cart.add(cartLineForAddedProduct(product, if (orderMode) step else minOf(step, product.stock)))
+                        }
+                        if (!orderMode) billShouldScrollToDiscount = true
+                        if (orderMode) navigateBack() else {
                             if (backStack.lastOrNull() == Screen.Bill) backStack.removeAt(backStack.lastIndex)
                             else if (screen != Screen.Bill) backStack.add(screen)
                             selectedTab = 0
@@ -1873,6 +1928,7 @@ internal fun SalesApp(operationScope: CoroutineScope) {
                     onDiscountScrollComplete = { billShouldScrollToDiscount = false },
                     connected = api.isConfigured && idToken != null,
                     orderMode = screen == Screen.PlaceOrder,
+                    editingExistingBill = screen == Screen.Bill && editingInvoiceNumber != null,
                     customerName = customerName,
                     customerPhone = customerPhone,
                     customerEmail = customerEmail,
@@ -1890,6 +1946,9 @@ internal fun SalesApp(operationScope: CoroutineScope) {
                     miscellaneousExtraEnabled = billMiscellaneousExtraEnabled,
                     creditAmountReceived = creditAmountReceived,
                     creditPaymentMethod = creditPaymentMethod,
+                    splitCashAmount = splitCashAmount,
+                    splitUpiAmount = splitUpiAmount,
+                    splitCardAmount = splitCardAmount,
                     cart = cart,
                     imageLoader = { imageId ->
                         val token = idToken
@@ -1927,6 +1986,19 @@ internal fun SalesApp(operationScope: CoroutineScope) {
                         if (mode == "Credit" && paymentMode != "Credit") {
                             creditAmountReceived = ""
                             creditPaymentMethod = ""
+                            splitCashAmount = ""
+                            splitUpiAmount = ""
+                            splitCardAmount = ""
+                        }
+                        if (mode == "Split" && paymentMode != "Split") {
+                            splitCashAmount = ""
+                            splitUpiAmount = ""
+                            splitCardAmount = ""
+                        }
+                        if (mode in setOf("Cash", "UPI", "Card")) {
+                            splitCashAmount = ""
+                            splitUpiAmount = ""
+                            splitCardAmount = ""
                         }
                         paymentMode = mode
                     },
@@ -1942,6 +2014,9 @@ internal fun SalesApp(operationScope: CoroutineScope) {
                     },
                     onCreditAmountReceived = { creditAmountReceived = it },
                     onCreditPaymentMethod = { creditPaymentMethod = it },
+                    onSplitCashAmount = { splitCashAmount = it },
+                    onSplitUpiAmount = { splitUpiAmount = it },
+                    onSplitCardAmount = { splitCardAmount = it },
                     onSelectCustomer = { selected ->
                         customerPhone = selected.phone
                         customerName = selected.name
@@ -1963,7 +2038,7 @@ internal fun SalesApp(operationScope: CoroutineScope) {
                                     else {
                                         val index = cart.indexOfFirst { it.product.sku == cached.sku }
                                         val step = if (cached.fractionalQuantity) 0.1 else 1.0
-                                        if (index >= 0) cart[index] = cart[index].copy(quantity = if (orderMode) cart[index].quantity + step else (cart[index].quantity + step).coerceAtMost(cached.stock), measureQuantity = if (cached.requiresMeasuredQuantity()) null else cart[index].measureQuantity)
+                                        if (index >= 0) cart[index] = cart[index].copy(quantity = if (orderMode) cart[index].quantity + step else (cart[index].quantity + step).coerceAtMost(cached.stock))
                                         else cart.add(cartLineForAddedProduct(cached, if (orderMode) step else minOf(step, cached.stock)))
                                         query = scannedCode
                                     }
@@ -1982,7 +2057,7 @@ internal fun SalesApp(operationScope: CoroutineScope) {
                                                     ProductCache.save(context, merged)
                                                     val index = cart.indexOfFirst { it.product.sku == product.sku }
                                                     val step = if (product.fractionalQuantity) 0.1 else 1.0
-                                                    if (index >= 0) cart[index] = cart[index].copy(quantity = if (orderMode) cart[index].quantity + step else (cart[index].quantity + step).coerceAtMost(product.stock), measureQuantity = if (product.requiresMeasuredQuantity()) null else cart[index].measureQuantity)
+                                                    if (index >= 0) cart[index] = cart[index].copy(quantity = if (orderMode) cart[index].quantity + step else (cart[index].quantity + step).coerceAtMost(product.stock))
                                                     else cart.add(cartLineForAddedProduct(product, if (orderMode) step else minOf(step, product.stock)))
                                                 }
                                             }
@@ -2007,13 +2082,13 @@ internal fun SalesApp(operationScope: CoroutineScope) {
                             val line = cart[index]
                             val newQuantity = if (orderMode) line.quantity + change else (line.quantity + change).coerceAtMost(line.product.stock)
                             if (newQuantity <= 0) cart.removeAt(index)
-                            else cart[index] = line.copy(quantity = newQuantity, measureQuantity = if (line.product.requiresMeasuredQuantity()) null else line.measureQuantity)
+                            else cart[index] = line.copy(quantity = newQuantity)
                         }
                     },
                     onSetQuantity = { sku, newQuantity ->
                         val index = cart.indexOfFirst { it.product.sku == sku }
                         if (index >= 0 && newQuantity >= 0 && (orderMode || newQuantity <= cart[index].product.stock)) {
-                            cart[index] = cart[index].copy(quantity = newQuantity, measureQuantity = if (cart[index].product.requiresMeasuredQuantity()) null else cart[index].measureQuantity)
+                            cart[index] = cart[index].copy(quantity = newQuantity)
                         }
                     },
                     onSetMeasuredQuantity = { sku, measuredQuantity ->
@@ -2069,7 +2144,8 @@ internal fun SalesApp(operationScope: CoroutineScope) {
                             val invoiceCustomer = ShopCustomer("", customerName, customerPhone, customerEmail)
                             val invoiceAddress = customerAddress
                             val invoicePayment = paymentMode
-                            val invoiceCreditAmount = creditAmountReceived.toIntOrNull() ?: 0
+                            val paymentParts = if (paymentMode == "Credit" || paymentMode == "Split") mapOf("Cash" to (splitCashAmount.toIntOrNull() ?: 0), "UPI" to (splitUpiAmount.toIntOrNull() ?: 0), "Card" to (splitCardAmount.toIntOrNull() ?: 0)).filterValues { it > 0 } else emptyMap()
+                            val invoiceCreditAmount = if (paymentParts.isNotEmpty()) paymentParts.values.sum() else creditAmountReceived.toIntOrNull() ?: 0
                             val invoicePaymentMethod = creditPaymentMethod
                             val invoiceItems = cart.toList()
                             val isNewCustomer = customerExists == false
@@ -2083,15 +2159,19 @@ internal fun SalesApp(operationScope: CoroutineScope) {
                                         val discountAmount = discountInput.roundToInt()
                                         val miscellaneousExtra = if (billMiscellaneousExtraEnabled) billMiscellaneousExtraValue.toIntOrNull() ?: 0 else 0
                                         val total = subtotal - discountAmount + miscellaneousExtra
-                                        val amountReceived = if (invoicePayment == "Credit") invoiceCreditAmount else total
-                                        api.createInvoice(token, invoiceCustomer.name, invoiceCustomer.phone, invoiceCustomer.email, invoiceAddress, invoicePayment, invoiceItems, amountReceived, invoicePaymentMethod, discountInput, miscellaneousExtra)
+                                        val amountReceived = when {
+                                            invoicePayment == "Credit" -> invoiceCreditAmount
+                                            invoicePayment == "Split" -> invoiceCreditAmount
+                                            else -> total
+                                        }
+                                        api.createInvoice(token, invoiceCustomer.name, invoiceCustomer.phone, invoiceCustomer.email, invoiceAddress, invoicePayment, invoiceItems, amountReceived, invoicePaymentMethod, discountInput, miscellaneousExtra, paymentParts, editingInvoiceNumber)
                                     }
                                 }.onSuccess { created ->
                                     dismissKeyboard()
                                     CustomerHistoryCache.invalidate(context, invoiceCustomer.phone)
                                     val newBill = ShopInvoice(
                                         number = created.invoiceNumber,
-                                        date = java.time.LocalDate.now().toString(),
+                                        date = bills.firstOrNull { it.number == created.invoiceNumber }?.date ?: java.time.LocalDate.now().toString(),
                                         customerName = invoiceCustomer.name,
                                         phone = invoiceCustomer.phone,
                                         total = created.total,
@@ -2102,6 +2182,7 @@ internal fun SalesApp(operationScope: CoroutineScope) {
                                         subtotal = created.subtotal,
                                         discount = created.discount,
                                         miscellaneousExtra = created.miscellaneousExtra,
+                                        paymentBreakdown = created.paymentBreakdown,
                                         items = created.items.ifEmpty { invoiceItems.map { line ->
                                             InvoiceLine(
                                                 sku = line.product.sku,
@@ -2128,7 +2209,9 @@ internal fun SalesApp(operationScope: CoroutineScope) {
                                     }
                                     latestPdfUrl = ""
                                     latestInvoice = newBill
-                                    message = "Bill saved successfully."
+                                    syncProductsFromShop(showSuccess = false)
+                                    message = if (editingInvoiceNumber != null) "Bill updated successfully." else "Bill saved successfully."
+                                    editingInvoiceNumber = null
                                     BillFormDraftCache.clear(context)
                                     cart.clear()
                                     customerName = ""
@@ -2140,6 +2223,9 @@ internal fun SalesApp(operationScope: CoroutineScope) {
                                     paymentMode = ""
                                     creditAmountReceived = ""
                                     creditPaymentMethod = ""
+                                    splitCashAmount = ""
+                                    splitUpiAmount = ""
+                                    splitCardAmount = ""
                                     billDiscountValue = ""
                                     billDiscountEnabled = false
                                     billMiscellaneousExtraValue = ""
@@ -2164,6 +2250,10 @@ internal fun SalesApp(operationScope: CoroutineScope) {
                         paymentMode = ""
                         creditAmountReceived = ""
                         creditPaymentMethod = ""
+                        splitCashAmount = ""
+                        splitUpiAmount = ""
+                        splitCardAmount = ""
+                        editingInvoiceNumber = null
                         billDiscountValue = ""
                         billDiscountEnabled = false
                         billMiscellaneousExtraValue = ""
@@ -2184,6 +2274,47 @@ internal fun SalesApp(operationScope: CoroutineScope) {
                     isAdministrator = isAdministrator,
                     requests = billDeletionRequests,
                     onRequestDeletion = { bill -> requestEntryDeletion("BILL", bill.number, "${bill.number} · ${bill.customerName} · ₹${bill.total}") },
+                    onEditBill = { bill ->
+                        val rows = bill.items.filterNot { it.voided }
+                        cart.clear()
+                        rows.forEach { line ->
+                            val cachedProduct = products.firstOrNull { it.sku == line.sku }
+                            val product = cachedProduct?.copy(stock = cachedProduct.stock + line.quantity) ?: Product(
+                                sku = line.sku, name = line.name, category = line.category, price = line.unitPrice,
+                                stock = line.quantity, fractionalQuantity = line.fractionalQuantity, unit = line.unit,
+                                pricingUnit = line.pricingUnit, costPrice = 0
+                            )
+                            cart += CartLine(
+                                product = product, quantity = line.quantity,
+                                measureQuantity = line.measureQuantity.takeIf { line.requiresMeasuredQuantity() },
+                                unitPrice = line.unitPrice,
+                                sellAtCost = product.costPrice > 0 && line.unitPrice == product.costPrice
+                            )
+                        }
+                        customerName = bill.customerName
+                        customerPhone = bill.phone
+                        customerExists = true
+                        customerMatches = emptyList()
+                        billDiscountValue = bill.discount.toString()
+                        billDiscountEnabled = bill.discount > 0
+                        billMiscellaneousExtraValue = bill.miscellaneousExtra.toString()
+                        billMiscellaneousExtraEnabled = bill.miscellaneousExtra > 0
+                        val breakdown = bill.paymentBreakdown
+                        paymentMode = when {
+                            bill.due > 0 -> "Credit"
+                            bill.paymentMode == "Split" || breakdown.size > 1 -> "Split"
+                            else -> breakdown.keys.singleOrNull() ?: bill.paymentMode.takeIf { it in setOf("Cash", "UPI", "Card") } ?: "Cash"
+                        }
+                        splitCashAmount = breakdown["Cash"]?.toString().orEmpty()
+                        splitUpiAmount = breakdown["UPI"]?.toString().orEmpty()
+                        splitCardAmount = breakdown["Card"]?.toString().orEmpty()
+                        creditAmountReceived = ""
+                        creditPaymentMethod = breakdown.keys.singleOrNull() ?: "Cash"
+                        editingInvoiceNumber = bill.number
+                        orderMode = false
+                        selectedTab = 0
+                        screen = Screen.Bill
+                    },
                     onReviewRequest = { request, approve -> reviewEntryDeletionRequest("BILL", request, approve) },
                     onPhone = { billsPhone = it },
                     onBack = { navigateBack() },

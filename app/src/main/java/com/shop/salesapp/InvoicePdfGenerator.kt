@@ -62,6 +62,10 @@ object InvoicePdfGenerator {
                 drawText(canvas!!, "PAYMENT", 373f, 139f, 8f, muted, bold = true)
                 drawText(canvas!!, bill.paymentMode, 373f, 160f, 11f, navy, bold = true)
                 drawText(canvas!!, if (bill.due > 0) "Balance due  ${money(bill.due)}" else "Paid in full", 373f, 177f, 10f, if (bill.due > 0) orange else green, bold = true)
+                if (bill.paymentBreakdown.isNotEmpty()) {
+                    val methods = bill.paymentBreakdown.entries.joinToString(" · ") { "${it.key} ${money(it.value)}" }
+                    drawText(canvas!!, methods.take(48), 373f, 193f, 7.5f, muted)
+                }
                 y = 210f
             } else {
                 drawText(canvas!!, "AVANI SUTO  ·  ${bill.number}", LEFT, 39f, 11f, navy, bold = true)
@@ -86,27 +90,30 @@ object InvoicePdfGenerator {
             startPage()
             bill.items.forEachIndexed { itemIndex, item ->
                 val name = item.name.ifBlank { item.sku }
-                val lines = wrap(name, 31).take(2)
-                val rowHeight = if (item.sku.isNotBlank()) 43f else 36f
+                val lines = wrap(name, 22).take(2)
+                // Keep a separate SKU column while preserving space between item rows.
+                val rowHeight = if (item.sku.isNotBlank()) 51f else 43f
                 if (y + rowHeight > PAGE_HEIGHT - 72f) {
                     finishPage()
                     startPage()
                 }
                 val c = canvas!!
+                val centeredBaseline = y + rowHeight / 2f + 3f
+                val nameStartBaseline = centeredBaseline - (lines.size - 1) * 6.5f
                 drawText(c, (itemIndex + 1).toString(), 46f, y, 9f, muted)
-                lines.forEachIndexed { index, text -> drawText(c, text, 72f, y + index * 13f, 10f, navy, bold = index == 0) }
-                if (item.sku.isNotBlank()) drawText(c, item.sku, 72f, y + 28f, 7.5f, muted)
+                lines.forEachIndexed { index, text -> drawText(c, text, 72f, nameStartBaseline + index * 13f, 9f, navy, bold = true) }
+                if (item.sku.isNotBlank()) drawText(c, item.sku, 235f, centeredBaseline, 9f, muted)
                 val quantityLabel = if (item.requiresMeasuredQuantity() && item.measureQuantity > 0) {
                     "${formatQuantity(item.quantity)} ${unitShort(item.quantityUnit())} · ${formatQuantity(item.measureQuantity)} ${unitShort(item.priceUnit())}"
                 } else {
                     "${formatQuantity(item.quantity)} ${unitShort(item.quantityUnit())}"
                 }
-                drawText(c, quantityLabel, 346f, y + 4f, 9f, muted, align = Paint.Align.RIGHT)
-                drawText(c, money(item.unitPrice), 425f, y + 4f, 9f, muted, align = Paint.Align.RIGHT)
-                drawText(c, if (item.discount > 0) money(item.discount) else "—", 480f, y + 4f, 9f, muted, align = Paint.Align.RIGHT)
-                drawText(c, money(item.lineTotal), RIGHT - 2f, y + 4f, 9.5f, navy, bold = true, align = Paint.Align.RIGHT)
+                drawText(c, quantityLabel, 346f, centeredBaseline, 9f, muted, align = Paint.Align.RIGHT)
+                drawText(c, money(item.unitPrice), 425f, centeredBaseline, 9f, muted, align = Paint.Align.RIGHT)
+                drawText(c, if (item.discount > 0) money(item.discount) else "—", 480f, centeredBaseline, 9f, muted, align = Paint.Align.RIGHT)
+                drawText(c, money(item.lineTotal), RIGHT - 2f, centeredBaseline, 9f, navy, align = Paint.Align.RIGHT)
                 y += rowHeight
-                drawRule(c, y - 5f)
+                drawRule(c, y - 7f)
             }
 
             val needsDiscountRow = bill.discount > 0 || bill.items.any { it.discount > 0 }
@@ -151,7 +158,8 @@ object InvoicePdfGenerator {
         canvas.drawRoundRect(rect, 4f, 4f, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = navy })
         drawText(canvas, "NO.", 46f, y + 1f, 8f, paper, bold = true)
         drawText(canvas, "PRODUCT", 72f, y + 1f, 8f, paper, bold = true)
-        drawText(canvas, "QTY", 346f, y + 1f, 8f, paper, bold = true, align = Paint.Align.RIGHT)
+        drawText(canvas, "SKU", 235f, y + 1f, 8f, paper, bold = true)
+        drawText(canvas, "QTY", 350f, y + 1f, 8f, paper, bold = true, align = Paint.Align.RIGHT)
         drawText(canvas, "RATE", 425f, y + 1f, 8f, paper, bold = true, align = Paint.Align.RIGHT)
         drawText(canvas, "DISC.", 480f, y + 1f, 8f, paper, bold = true, align = Paint.Align.RIGHT)
         drawText(canvas, "AMOUNT", RIGHT - 2f, y + 1f, 8f, paper, bold = true, align = Paint.Align.RIGHT)
