@@ -89,6 +89,7 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.TextRange
@@ -432,6 +433,7 @@ fun BillScreen(
     var creditAmountFocused by remember { mutableStateOf(false) }
     var cartExpanded by remember { mutableStateOf(true) }
     var paymentStepOpen by remember { mutableStateOf(editingExistingBill && paymentMode.isNotBlank()) }
+    var previousPaymentTargetSignature by remember { mutableStateOf<String?>(null) }
     val subtotal = cart.sumOf { cartLineAmount(it) }
     val costSubtotal = cart.sumOf(::cartLineCostAmount)
     val maxDiscount = (subtotal - costSubtotal).coerceAtLeast(0)
@@ -442,6 +444,18 @@ fun BillScreen(
     val discountAmount = if (billWideAtCost) 0 else parsedDiscount.roundToInt()
     val miscellaneousExtraAmount = if (miscellaneousExtraEnabled) miscellaneousExtraValue.toIntOrNull() ?: 0 else 0
     val total = subtotal - discountAmount + miscellaneousExtraAmount
+    val paymentTargetSignature = buildString {
+        append(CustomerCache.normalizePhone(customerPhone))
+        append('|')
+        cart.forEach { line ->
+            append(line.product.sku).append(':')
+            append(line.quantity).append(':')
+            append(line.measureQuantity).append(':')
+            append(line.unitPrice).append(':')
+            append(line.sellAtCost).append(';')
+        }
+        append('|').append(discountAmount).append('|').append(miscellaneousExtraAmount)
+    }
     fun amountExceedsBill(amount: String): Boolean {
         val normalizedAmount = amount.filter(Char::isDigit).trimStart('0').ifBlank { "0" }
         val billTotalText = total.coerceAtLeast(0).toString()
@@ -458,6 +472,18 @@ fun BillScreen(
             paymentMode == "Credit" && creditAmountReceived.isNotBlank() && amountExceedsBill(creditAmountReceived) -> showCreditAmountExceededDialog = true
             else -> showCreditAmountExceededDialog = false
         }
+    }
+    LaunchedEffect(paymentTargetSignature) {
+        val previousSignature = previousPaymentTargetSignature
+        if (previousSignature != null && previousSignature != paymentTargetSignature) {
+            onPaymentMode("")
+            onCreditAmountReceived("")
+            onCreditPaymentMethod("")
+            onSplitCashAmount("")
+            onSplitUpiAmount("")
+            onSplitCardAmount("")
+        }
+        previousPaymentTargetSignature = paymentTargetSignature
     }
     val validDiscount = billWideAtCost || !discountEnabled || (
         cart.isNotEmpty() && discountValue.toDoubleOrNull() != null && parsedDiscount >= 0 &&
@@ -480,12 +506,6 @@ fun BillScreen(
                     (phoneQuery.isNotBlank() && CustomerCache.normalizePhone(it.phone).contains(phoneQuery))
             }
             .sortedBy { it.name.lowercase() }
-    }
-    val currentBillStep = when {
-        !customerReady -> 1
-        cart.isEmpty() -> 2
-        !paymentStepOpen -> 3
-        else -> 4
     }
     val hasBelowCostPrice = !orderMode && cart.any { it.unitPrice < it.product.costPrice }
     val paidPaymentMethods = setOf("Cash", "UPI", "Card")
@@ -647,9 +667,6 @@ fun BillScreen(
                 })
             )
         }
-        if (!orderMode) item {
-            BillStepIndicator(currentStep = currentBillStep)
-        }
         item {
           Surface(
               modifier = Modifier.fillMaxWidth(),
@@ -671,6 +688,9 @@ fun BillScreen(
                   IconButton(onClick = {
                       keyboard?.hide()
                       focusManager.clearFocus()
+                      savedCustomerQuery = ""
+                      paymentStepOpen = false
+                      cartExpanded = true
                       onPhone("")
                   }) {
                       Icon(Icons.Rounded.Edit, contentDescription = tr("Change customer", "ग्राहक बदलें"), tint = Ink)
@@ -717,6 +737,9 @@ fun BillScreen(
                             IconButton(onClick = {
                                 keyboard?.hide()
                                 focusManager.clearFocus()
+                                savedCustomerQuery = ""
+                                paymentStepOpen = false
+                                cartExpanded = true
                                 onPhone("")
                             }) { Icon(Icons.Rounded.Edit, tr("Change customer", "ग्राहक बदलें")) }
                         } else {
@@ -1013,7 +1036,7 @@ fun BillScreen(
                 }
             }
         }
-        if (!orderMode && cart.isNotEmpty()) item(key = "bill.discount") {
+        if (!orderMode && customerReady && cart.isNotEmpty()) item(key = "bill.discount") {
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Surface(
                     modifier = Modifier.fillMaxWidth(),
@@ -1021,82 +1044,80 @@ fun BillScreen(
                     color = Color(0xFFFFF8E8),
                     border = BorderStroke(1.dp, Color(0xFFE0E6EE))
                 ) {
-                    Column(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Column(Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                            Text(tr("Price", "कीमत"), Modifier.weight(1f), color = Ink, fontSize = 15.sp)
-                            Text("₹$subtotal", color = Ink, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                            Text(tr("Price", "कीमत"), color = Ink, fontSize = 15.sp)
+                            Spacer(Modifier.weight(1f))
+                            Text("₹$subtotal", Modifier.width(92.dp), color = Ink, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, textAlign = TextAlign.End)
                         }
                         if (!billWideAtCost) {
                             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                                Text(tr("Discount", "छूट"), Modifier.weight(1f), color = Ink, fontSize = 15.sp)
+                                Text(tr("Discount", "छूट"), color = Ink, fontSize = 15.sp)
+                                Spacer(Modifier.width(7.dp))
+                                IconButton(
+                                    onClick = {
+                                        discountDraft = discountValue
+                                        showDiscountDialog = true
+                                    },
+                                    enabled = canApplyDiscount || discountEnabled,
+                                    modifier = Modifier.size(32.dp)
+                                ) {
+                                    Icon(
+                                        Icons.Rounded.Edit,
+                                        contentDescription = tr("Edit discount", "छूट बदलें"),
+                                        tint = Teal,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                                Spacer(Modifier.weight(1f))
                                 Text(
-                                    if (discountAmount > 0) "− ₹$discountAmount" else "₹0",
+                                    "₹$discountAmount",
+                                    Modifier.width(92.dp).clickable(enabled = canApplyDiscount || discountEnabled) {
+                                        discountDraft = discountValue
+                                        showDiscountDialog = true
+                                    },
                                     color = if (discountAmount > 0) Color(0xFFB64B15) else Muted,
                                     fontSize = 15.sp,
-                                    fontWeight = FontWeight.SemiBold
-                                )
-                                if (discountEnabled && canApplyDiscount) {
-                                    TextButton(
-                                        onClick = {
-                                            discountDraft = discountValue
-                                            showDiscountDialog = true
-                                        },
-                                        contentPadding = PaddingValues(horizontal = 5.dp)
-                                    ) { Text(tr("Edit", "बदलें"), color = Teal, fontSize = 15.sp) }
-                                }
-                                Switch(
-                                    checked = discountEnabled,
-                                    enabled = canApplyDiscount || discountEnabled,
-                                    onCheckedChange = { enabled ->
-                                        if (enabled && canApplyDiscount) {
-                                            discountDraft = discountValue
-                                            showDiscountDialog = true
-                                        } else if (!enabled) {
-                                            onDiscountEnabled(false)
-                                        }
-                                    }
+                                    fontWeight = FontWeight.SemiBold,
+                                    textAlign = TextAlign.End
                                 )
                             }
                         }
                         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                            Text(tr("Extra", "अतिरिक्त"), Modifier.weight(1f), color = Ink, fontSize = 15.sp)
+                            Text(tr("Extra", "अतिरिक्त"), color = Ink, fontSize = 15.sp)
+                            Spacer(Modifier.width(7.dp))
+                            IconButton(
+                                onClick = {
+                                    miscellaneousExtraDraft = miscellaneousExtraValue
+                                    showMiscellaneousExtraDialog = true
+                                },
+                                modifier = Modifier.size(32.dp)
+                            ) {
+                                Icon(
+                                    Icons.Rounded.Edit,
+                                    contentDescription = tr("Edit extra", "अतिरिक्त बदलें"),
+                                    tint = Teal,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                            Spacer(Modifier.weight(1f))
                             Text(
-                                if (miscellaneousExtraAmount > 0) "+ ₹$miscellaneousExtraAmount" else "₹0",
+                                "₹$miscellaneousExtraAmount",
+                                Modifier.width(92.dp).clickable {
+                                    miscellaneousExtraDraft = miscellaneousExtraValue
+                                    showMiscellaneousExtraDialog = true
+                                },
                                 color = if (miscellaneousExtraAmount > 0) Teal else Muted,
                                 fontSize = 15.sp,
-                                fontWeight = FontWeight.SemiBold
-                            )
-                            if (miscellaneousExtraEnabled) {
-                                TextButton(
-                                    onClick = {
-                                        miscellaneousExtraDraft = miscellaneousExtraValue
-                                        showMiscellaneousExtraDialog = true
-                                    },
-                                    contentPadding = PaddingValues(horizontal = 5.dp)
-                                ) { Text(tr("Edit", "बदलें"), color = Teal, fontSize = 15.sp) }
-                            }
-                            Switch(
-                                checked = miscellaneousExtraEnabled,
-                                enabled = cart.isNotEmpty() || miscellaneousExtraEnabled,
-                                onCheckedChange = { enabled ->
-                                    if (enabled && cart.isNotEmpty()) {
-                                        miscellaneousExtraDraft = miscellaneousExtraValue
-                                        showMiscellaneousExtraDialog = true
-                                    } else if (!enabled) onMiscellaneousExtraEnabled(false)
-                                }
+                                fontWeight = FontWeight.SemiBold,
+                                textAlign = TextAlign.End
                             )
                         }
                         Divider(color = Color(0xFFE7EBF0), thickness = 1.dp)
                         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                            Column(Modifier.weight(1f)) {
-                                Text(tr("Total", "कुल"), color = Ink, fontSize = 17.sp, fontWeight = FontWeight.Bold)
-                                Text(
-                                    if (miscellaneousExtraAmount > 0) tr("Price − Discount + Extra", "कीमत − छूट + अतिरिक्त") else tr("Price − Discount", "कीमत − छूट"),
-                                    color = Muted,
-                                    fontSize = 13.sp
-                                )
-                            }
-                            Text("₹${total.coerceAtLeast(0)}", fontSize = 19.sp, fontWeight = FontWeight.Bold, color = Teal)
+                            Text(tr("Total", "कुल"), color = Ink, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                            Spacer(Modifier.weight(1f))
+                            Text("₹${total.coerceAtLeast(0)}", Modifier.width(92.dp), fontSize = 15.sp, fontWeight = FontWeight.Bold, color = Teal, textAlign = TextAlign.End)
                         }
                     }
                 }
@@ -1117,6 +1138,12 @@ fun BillScreen(
               if (!paymentStepOpen) {
                   Button(
                       onClick = {
+                          onPaymentMode("")
+                          onCreditAmountReceived("")
+                          onCreditPaymentMethod("")
+                          onSplitCashAmount("")
+                          onSplitUpiAmount("")
+                          onSplitCardAmount("")
                           paymentStepOpen = true
                           cartExpanded = false
                       },
@@ -1828,72 +1855,6 @@ fun BillScreen(
                 TextButton(onClick = { selectedProductDetails = null }) { Text(tr("Close", "बंद करें")) }
             }
         )
-    }
-}
-
-@Composable
-private fun BillStepIndicator(currentStep: Int) {
-    val steps = listOf(
-        tr("Customer", "ग्राहक"),
-        tr("Products", "सामान"),
-        tr("Pricing", "कीमत"),
-        tr("Payment", "भुगतान")
-    )
-    Surface(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(14.dp),
-        color = Color(0xFFF8FAFC),
-        border = BorderStroke(1.dp, Color(0xFFE1E7EF))
-    ) {
-        Row(
-            Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 7.dp),
-            horizontalArrangement = Arrangement.spacedBy(2.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            steps.forEachIndexed { index, label ->
-                val step = index + 1
-                val complete = step < currentStep
-                Column(
-                    modifier = Modifier.weight(1f),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(3.dp)
-                ) {
-                    Surface(
-                        modifier = Modifier.size(24.dp),
-                        shape = CircleShape,
-                        color = when {
-                            complete -> Teal
-                            step == currentStep -> Ink
-                            else -> Color(0xFFE9EDF2)
-                        }
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Text(
-                                if (complete) "✓" else step.toString(),
-                                color = if (complete || step == currentStep) Color.White else Muted,
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.Bold
-                            )
-                        }
-                    }
-                    Text(
-                        label,
-                        color = if (step <= currentStep) Ink else Muted,
-                        fontSize = 10.sp,
-                        fontWeight = if (step == currentStep) FontWeight.Bold else FontWeight.Medium,
-                        maxLines = 1
-                    )
-                }
-                if (index < steps.lastIndex) {
-                    Text(
-                        "→",
-                        color = if (step < currentStep) Teal else Muted,
-                        fontSize = 14.sp,
-                        fontWeight = FontWeight.Bold
-                    )
-                }
-            }
-        }
     }
 }
 
