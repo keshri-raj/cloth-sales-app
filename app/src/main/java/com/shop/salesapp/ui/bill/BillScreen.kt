@@ -434,6 +434,7 @@ fun BillScreen(
     var cartExpanded by remember { mutableStateOf(true) }
     var paymentStepOpen by remember { mutableStateOf(editingExistingBill && paymentMode.isNotBlank()) }
     var previousPaymentTargetSignature by remember { mutableStateOf<String?>(null) }
+    var previousCartQuantities by remember { mutableStateOf<Map<String, Double>?>(null) }
     val subtotal = cart.sumOf { cartLineAmount(it) }
     val costSubtotal = cart.sumOf(::cartLineCostAmount)
     val maxDiscount = (subtotal - costSubtotal).coerceAtLeast(0)
@@ -444,6 +445,7 @@ fun BillScreen(
     val discountAmount = if (billWideAtCost) 0 else parsedDiscount.roundToInt()
     val miscellaneousExtraAmount = if (miscellaneousExtraEnabled) miscellaneousExtraValue.toIntOrNull() ?: 0 else 0
     val total = subtotal - discountAmount + miscellaneousExtraAmount
+    val cartQuantities = cart.associate { it.product.sku to it.quantity }
     val paymentTargetSignature = buildString {
         append(CustomerCache.normalizePhone(customerPhone))
         append('|')
@@ -484,6 +486,17 @@ fun BillScreen(
             onSplitCardAmount("")
         }
         previousPaymentTargetSignature = paymentTargetSignature
+    }
+    LaunchedEffect(cartQuantities) {
+        val previousQuantities = previousCartQuantities
+        val addedQuantity = previousQuantities?.let { previous ->
+            cartQuantities.any { (sku, quantity) -> quantity > (previous[sku] ?: 0.0) }
+        } == true
+        if (addedQuantity) {
+            if (discountEnabled || discountValue.isNotBlank()) onDiscountEnabled(false)
+            if (miscellaneousExtraEnabled || miscellaneousExtraValue.isNotBlank()) onMiscellaneousExtraEnabled(false)
+        }
+        previousCartQuantities = cartQuantities
     }
     val validDiscount = billWideAtCost || !discountEnabled || (
         cart.isNotEmpty() && discountValue.toDoubleOrNull() != null && parsedDiscount >= 0 &&
@@ -1050,6 +1063,7 @@ fun BillScreen(
                             Spacer(Modifier.weight(1f))
                             Text("₹$subtotal", Modifier.width(92.dp), color = Ink, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, textAlign = TextAlign.End)
                         }
+                        if (paymentStepOpen) {
                         if (!billWideAtCost) {
                             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                                 Text(tr("Discount", "छूट"), color = Ink, fontSize = 15.sp)
@@ -1119,9 +1133,10 @@ fun BillScreen(
                             Spacer(Modifier.weight(1f))
                             Text("₹${total.coerceAtLeast(0)}", Modifier.width(92.dp), fontSize = 15.sp, fontWeight = FontWeight.Bold, color = Teal, textAlign = TextAlign.End)
                         }
+                        }
                     }
                 }
-                if (!validDiscount) Text(
+                if (paymentStepOpen && !validDiscount) Text(
                     tr("Discount cannot exceed ₹$maxDiscount or reduce the bill below cost.", "छूट ₹$maxDiscount से अधिक नहीं हो सकती और बिल लागत से कम नहीं होना चाहिए।"),
                     color = Color(0xFFB42318),
                     fontSize = 13.sp,
@@ -1138,6 +1153,8 @@ fun BillScreen(
               if (!paymentStepOpen) {
                   Button(
                       onClick = {
+                          onDiscountEnabled(false)
+                          onMiscellaneousExtraEnabled(false)
                           onPaymentMode("")
                           onCreditAmountReceived("")
                           onCreditPaymentMethod("")
