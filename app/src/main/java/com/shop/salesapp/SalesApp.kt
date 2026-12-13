@@ -528,6 +528,17 @@ internal fun SalesApp(operationScope: CoroutineScope) {
         splitCashAmount = draft?.splitCashAmount.orEmpty()
         splitUpiAmount = draft?.splitUpiAmount.orEmpty()
         splitCardAmount = draft?.splitCardAmount.orEmpty()
+        if (draft != null && splitCashAmount.isBlank() && splitUpiAmount.isBlank() && splitCardAmount.isBlank() &&
+            draft.paymentMode in setOf("Cash", "UPI", "Card", "Split")
+        ) {
+            val draftTotal = (draft.items.sumOf { cartLineAmount(it) } - (draft.discountValue.toDoubleOrNull()?.roundToInt() ?: 0) +
+                if (draft.miscellaneousExtraEnabled) draft.miscellaneousExtraValue.toIntOrNull() ?: 0 else 0).coerceAtLeast(0)
+            when (draft.paymentMode) {
+                "UPI" -> splitUpiAmount = draftTotal.toString()
+                "Card" -> splitCardAmount = draftTotal.toString()
+                else -> splitCashAmount = draftTotal.toString()
+            }
+        }
         if (draft?.creditAmountReceived?.isNotBlank() == true && splitCashAmount.isBlank() && splitUpiAmount.isBlank() && splitCardAmount.isBlank()) {
             when (draft.creditPaymentMethod) {
                 "UPI" -> splitUpiAmount = draft.creditAmountReceived
@@ -1983,19 +1994,9 @@ internal fun SalesApp(operationScope: CoroutineScope) {
                         }
                     },
                     onPaymentMode = { mode ->
-                        if (mode == "Credit" && paymentMode != "Credit") {
+                        if (mode in setOf("Credit", "Paid") && paymentMode != mode) {
                             creditAmountReceived = ""
                             creditPaymentMethod = ""
-                            splitCashAmount = ""
-                            splitUpiAmount = ""
-                            splitCardAmount = ""
-                        }
-                        if (mode == "Split" && paymentMode != "Split") {
-                            splitCashAmount = ""
-                            splitUpiAmount = ""
-                            splitCardAmount = ""
-                        }
-                        if (mode in setOf("Cash", "UPI", "Card")) {
                             splitCashAmount = ""
                             splitUpiAmount = ""
                             splitCardAmount = ""
@@ -2143,10 +2144,16 @@ internal fun SalesApp(operationScope: CoroutineScope) {
                         else if (!savingInvoice) {
                             val invoiceCustomer = ShopCustomer("", customerName, customerPhone, customerEmail)
                             val invoiceAddress = customerAddress
-                            val invoicePayment = paymentMode
-                            val paymentParts = if (paymentMode == "Credit" || paymentMode == "Split") mapOf("Cash" to (splitCashAmount.toIntOrNull() ?: 0), "UPI" to (splitUpiAmount.toIntOrNull() ?: 0), "Card" to (splitCardAmount.toIntOrNull() ?: 0)).filterValues { it > 0 } else emptyMap()
-                            val invoiceCreditAmount = if (paymentParts.isNotEmpty()) paymentParts.values.sum() else creditAmountReceived.toIntOrNull() ?: 0
-                            val invoicePaymentMethod = creditPaymentMethod
+                            val paymentParts = mapOf("Cash" to splitCashAmount, "UPI" to splitUpiAmount, "Card" to splitCardAmount)
+                                .mapNotNull { (method, amount) -> amount.toIntOrNull()?.takeIf { it > 0 }?.let { method to it } }
+                                .toMap()
+                            val invoicePayment = when {
+                                paymentMode == "Credit" -> "Credit"
+                                paymentParts.size > 1 -> "Split"
+                                else -> paymentParts.keys.singleOrNull() ?: "Cash"
+                            }
+                            val invoiceCreditAmount = paymentParts.values.sum()
+                            val invoicePaymentMethod = paymentParts.keys.singleOrNull() ?: "Cash"
                             val invoiceItems = cart.toList()
                             val isNewCustomer = customerExists == false
                             operationScope.launch {
@@ -2159,11 +2166,7 @@ internal fun SalesApp(operationScope: CoroutineScope) {
                                         val discountAmount = discountInput.roundToInt()
                                         val miscellaneousExtra = if (billMiscellaneousExtraEnabled) billMiscellaneousExtraValue.toIntOrNull() ?: 0 else 0
                                         val total = subtotal - discountAmount + miscellaneousExtra
-                                        val amountReceived = when {
-                                            invoicePayment == "Credit" -> invoiceCreditAmount
-                                            invoicePayment == "Split" -> invoiceCreditAmount
-                                            else -> total
-                                        }
+                                        val amountReceived = if (invoicePayment == "Credit") invoiceCreditAmount else total
                                         api.createInvoice(token, invoiceCustomer.name, invoiceCustomer.phone, invoiceCustomer.email, invoiceAddress, invoicePayment, invoiceItems, amountReceived, invoicePaymentMethod, discountInput, miscellaneousExtra, paymentParts, editingInvoiceNumber)
                                     }
                                 }.onSuccess { created ->
@@ -2300,14 +2303,17 @@ internal fun SalesApp(operationScope: CoroutineScope) {
                         billMiscellaneousExtraValue = bill.miscellaneousExtra.toString()
                         billMiscellaneousExtraEnabled = bill.miscellaneousExtra > 0
                         val breakdown = bill.paymentBreakdown
-                        paymentMode = when {
-                            bill.due > 0 -> "Credit"
-                            bill.paymentMode == "Split" || breakdown.size > 1 -> "Split"
-                            else -> breakdown.keys.singleOrNull() ?: bill.paymentMode.takeIf { it in setOf("Cash", "UPI", "Card") } ?: "Cash"
-                        }
+                        paymentMode = if (bill.due > 0) "Credit" else "Paid"
                         splitCashAmount = breakdown["Cash"]?.toString().orEmpty()
                         splitUpiAmount = breakdown["UPI"]?.toString().orEmpty()
                         splitCardAmount = breakdown["Card"]?.toString().orEmpty()
+                        if (splitCashAmount.isBlank() && splitUpiAmount.isBlank() && splitCardAmount.isBlank() && bill.paid > 0) {
+                            when (bill.paymentMode) {
+                                "UPI" -> splitUpiAmount = bill.paid.toString()
+                                "Card" -> splitCardAmount = bill.paid.toString()
+                                else -> splitCashAmount = bill.paid.toString()
+                            }
+                        }
                         creditAmountReceived = ""
                         creditPaymentMethod = breakdown.keys.singleOrNull() ?: "Cash"
                         editingInvoiceNumber = bill.number

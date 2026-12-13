@@ -404,6 +404,7 @@ fun BillScreen(
     var discountDraft by remember { mutableStateOf("") }
     var showMiscellaneousExtraDialog by remember { mutableStateOf(false) }
     var miscellaneousExtraDraft by remember { mutableStateOf("") }
+    var showPaymentDistributionDialog by remember { mutableStateOf(false) }
     var editingPriceSku by remember { mutableStateOf<String?>(null) }
     var priceDraft by remember { mutableStateOf(TextFieldValue("")) }
     var manualPriceDraft by remember { mutableStateOf("") }
@@ -438,7 +439,7 @@ fun BillScreen(
         val hasEnteredSplit = enteredSplitAmounts.any(String::isNotBlank)
         val enteredSplitTotal = enteredSplitAmounts.sumOf { it.toIntOrNull() ?: 0 }
         when {
-            paymentMode !in setOf("Credit", "Split") -> showCreditAmountExceededDialog = false
+            paymentMode !in setOf("Credit", "Paid", "Split", "Cash", "UPI", "Card") -> showCreditAmountExceededDialog = false
             hasEnteredSplit && enteredSplitTotal > total -> showCreditAmountExceededDialog = true
             paymentMode == "Credit" && creditAmountReceived.isNotBlank() && amountExceedsBill(creditAmountReceived) -> showCreditAmountExceededDialog = true
             else -> showCreditAmountExceededDialog = false
@@ -462,25 +463,15 @@ fun BillScreen(
     val splitValues = splitAmounts.map { it.toIntOrNull() ?: 0 }
     val splitPaidNow = splitValues.sum()
     val hasSplitEntries = splitAmounts.any(String::isNotBlank)
-    val isSplitPayment = paymentMode == "Split" || paymentMode == "Credit" && hasSplitEntries
-    val paidNow = when {
-        isSplitPayment -> splitPaidNow
-        paymentMode == "Credit" -> if (creditAmountReceived.isBlank()) 0 else creditAmountReceived.toIntOrNull()
-        else -> total
-    }
-    val validCreditAmount = when {
-        paymentMode == "Split" -> hasSplitEntries && paidNow == total
-        paymentMode == "Credit" -> hasSplitEntries && splitAmounts.all { it.isBlank() || it.toIntOrNull() != null } && paidNow != null && paidNow in 1 until total
-        else -> true
-    }
-    val hasCreditPaymentReceived = paymentMode == "Credit" && paidNow != null && paidNow > 0
-    val validPaymentSelection = orderMode || (
-        paymentMode in paidPaymentMethods || paymentMode == "Split" && validCreditAmount ||
-            (isCredit && (isSplitPayment || !hasCreditPaymentReceived || creditPaymentMethod in paidPaymentMethods))
-        )
+    val validPaymentEntries = splitAmounts.all { it.isBlank() || it.toIntOrNull() != null }
+    val paidNow = if (hasSplitEntries) splitPaidNow else creditAmountReceived.toIntOrNull() ?: 0
+    val validPaidAmount = paidStatusSelected && hasSplitEntries && validPaymentEntries && splitPaidNow == total
+    val validCreditAmount = isCredit && hasSplitEntries && validPaymentEntries && splitPaidNow in 1 until total
+    val hasCreditPaymentReceived = isCredit && paidNow > 0
+    val validPaymentSelection = orderMode || (paidStatusSelected && validPaidAmount) || (isCredit && validCreditAmount)
     val canSubmit = !saving && customerPhone.isNotBlank() && customerExists != null &&
         (customerExists || customerName.isNotBlank()) && validCart &&
-        (orderMode || (validPaymentSelection && validCreditAmount && validDiscount))
+        (orderMode || (validPaymentSelection && validDiscount))
     val submitHint = when {
         saving -> if (orderMode) tr("Sending order request…", "ऑर्डर अनुरोध भेज रहे हैं…") else tr("Creating bill…", "बिल बना रहे हैं…")
         customerPhone.isBlank() -> tr("Enter customer phone to continue", "आगे बढ़ने के लिए ग्राहक का फ़ोन नंबर लिखें")
@@ -490,7 +481,8 @@ fun BillScreen(
         !validCart && hasBelowCostPrice -> tr("A unit price cannot be below cost. Use Sell at cost price to charge cost.", "यूनिट कीमत लागत से कम नहीं हो सकती। लागत पर बेचने के लिए लागत वाला विकल्प चुनें।")
         !validCart -> tr("Check each quantity and enter weight/length where needed", "मात्रा जाँचें और जहाँ ज़रूरी हो वज़न/लंबाई लिखें")
         !orderMode && !validDiscount -> tr("Enter a valid discount", "सही छूट दर्ज करें")
-        !orderMode && !validCreditAmount -> tr("Enter a valid amount received", "मिली हुई सही राशि दर्ज करें")
+        !orderMode && paidStatusSelected && !validPaidAmount -> tr("Cash, UPI, and Card must add up to ₹$total", "Cash, UPI और Card की कुल राशि ₹$total होनी चाहिए")
+        !orderMode && isCredit && !validCreditAmount -> tr("Enter a payment below ₹$total; the rest will remain due", "₹$total से कम भुगतान दर्ज करें; बाकी उधार रहेगा")
         !orderMode && !validPaymentSelection -> tr("Choose payment status and payment method", "भुगतान की स्थिति और तरीका चुनें")
         else -> when {
             orderMode -> tr("Ready to send the order request", "ऑर्डर अनुरोध भेजने के लिए तैयार")
@@ -506,8 +498,6 @@ fun BillScreen(
     val phoneFocusRequester = remember { FocusRequester() }
     val creditAmountFocusRequester = remember { FocusRequester() }
     val phoneBringIntoViewRequester = remember { BringIntoViewRequester() }
-    val creditAmountBringIntoViewRequester = remember { BringIntoViewRequester() }
-    // Credit payment methods are shown in the fixed payment panel after the keyboard closes.
     val billListState = rememberLazyListState()
     val screenScope = rememberCoroutineScope()
     val keyboardVisible = WindowInsets.ime.getBottom(LocalDensity.current) > 0
@@ -515,12 +505,20 @@ fun BillScreen(
     fun focusCreditAmount() {
         focusManager.clearFocus(force = true)
         onPaymentMode("Credit")
-        screenScope.launch {
-            delay(180)
-            billListState.animateScrollToItem(4)
-            delay(350)
+        showPaymentDistributionDialog = true
+    }
+    fun selectPaidInFull() {
+        focusManager.clearFocus(force = true)
+        onPaymentMode("Paid")
+        showPaymentDistributionDialog = true
+    }
+    LaunchedEffect(showPaymentDistributionDialog) {
+        if (showPaymentDistributionDialog) {
+            delay(250)
             creditAmountFocusRequester.requestFocus()
             keyboard?.show()
+        } else {
+            creditAmountFocused = false
         }
     }
     LaunchedEffect(shouldScrollToDiscount, orderMode, cart.size) {
@@ -956,66 +954,12 @@ fun BillScreen(
                 )
             }
         }
-        if (!orderMode && paymentMode == "Credit") item(key = "bill.credit-details") {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(tr("Paying now", "अभी भुगतान"), color = Ink, fontSize = 18.sp, fontWeight = FontWeight.Bold)
-                Text(tr("Enter any combination of Cash, UPI, and Card. Leave unused methods blank.", "Cash, UPI और Card का कोई भी संयोजन भरें। बाकी खाली छोड़ें।"), color = Muted, fontSize = 13.sp)
-                SplitPaymentFields(
-                    splitCashAmount, splitUpiAmount, splitCardAmount,
-                    onSplitCashAmount, onSplitUpiAmount, onSplitCardAmount,
-                    cashModifier = Modifier
-                        .focusRequester(creditAmountFocusRequester)
-                        .bringIntoViewRequester(creditAmountBringIntoViewRequester)
-                        .onFocusChanged { state ->
-                            creditAmountFocused = state.isFocused
-                            if (state.isFocused) screenScope.launch {
-                                delay(180)
-                                creditAmountBringIntoViewRequester.bringIntoView()
-                                keyboard?.show()
-                            }
-                        }
-                )
-                val dueNow = if (paidNow != null) (total - paidNow).coerceAtLeast(0) else total
-                Text(
-                    if (validCreditAmount) tr("Due after this payment: ₹$dueNow", "इस भुगतान के बाद बकाया: ₹$dueNow") else tr("Payments cannot exceed ₹$total.", "भुगतान ₹$total से अधिक नहीं हो सकता।"),
-                    color = Color(0xFFC62828), fontSize = 15.sp, fontWeight = FontWeight.SemiBold
-                )
-            }
-        }
       }
       if (!keyboardVisible && !creditAmountFocused) Column(
           Modifier.align(Alignment.BottomCenter).fillMaxWidth().background(Paper).padding(horizontal = 14.dp, vertical = 8.dp),
           verticalArrangement = Arrangement.spacedBy(5.dp)
       ) {
           if (!orderMode && cart.isNotEmpty()) {
-              Box(Modifier.fillMaxWidth().height(70.dp)) {
-                  Surface(
-                      modifier = Modifier.align(Alignment.CenterStart).size(66.dp).clickable(onClick = onFindProduct),
-                      shape = CircleShape,
-                      color = Color(0xFFEAF2FA),
-                      border = BorderStroke(1.5.dp, Ink),
-                      shadowElevation = 4.dp
-                  ) {
-                      Box(contentAlignment = Alignment.Center) {
-                          Icon(
-                              Icons.Rounded.QrCode2,
-                              contentDescription = tr("Add another product", "एक और सामान जोड़ें"),
-                              tint = Ink,
-                              modifier = Modifier.size(54.dp)
-                          )
-                          Surface(
-                              modifier = Modifier.align(Alignment.TopEnd).size(24.dp),
-                              shape = CircleShape,
-                              color = Ink,
-                              border = BorderStroke(1.dp, Paper)
-                          ) {
-                              Box(contentAlignment = Alignment.Center) {
-                                  Text("+", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.ExtraBold, lineHeight = 13.sp)
-                              }
-                          }
-                      }
-                  }
-              }
               Surface(
                   modifier = Modifier.fillMaxWidth(),
                   shape = RoundedCornerShape(14.dp),
@@ -1025,62 +969,80 @@ fun BillScreen(
                   Column(Modifier.padding(horizontal = 12.dp, vertical = 9.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                       Text(tr("Payment status", "भुगतान की स्थिति"), color = Ink, fontSize = 16.sp, fontWeight = FontWeight.Bold)
                       Row(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
-                          if (paidStatusSelected) {
-                              Button(onClick = { onPaymentMode("Paid") }, modifier = Modifier.weight(1f).height(48.dp), contentPadding = PaddingValues(2.dp), shape = RoundedCornerShape(12.dp), colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF1B5E20), contentColor = Color.White)) {
-                                  Text(tr("Paid in full", "पूरा भुगतान"), fontSize = 16.sp, fontWeight = FontWeight.Bold, maxLines = 1)
-                              }
-                          } else {
-                              OutlinedButton(onClick = { onPaymentMode("Paid") }, modifier = Modifier.weight(1f).height(48.dp), contentPadding = PaddingValues(2.dp), shape = RoundedCornerShape(12.dp), border = BorderStroke(1.dp, Color(0xFF1B5E20)), colors = ButtonDefaults.outlinedButtonColors(contentColor = Color(0xFF1B5E20))) {
-                                  Text(tr("Paid in full", "पूरा भुगतान"), fontSize = 16.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                          val neutralPaymentColor = Color(0xFFE9EDF2)
+                          val neutralPaymentBorder = Color(0xFFD4DAE2)
+                          Surface(
+                              modifier = Modifier.weight(1f).height(48.dp).clickable(onClick = { selectPaidInFull() }),
+                              shape = RoundedCornerShape(12.dp),
+                              color = if (paidStatusSelected) Color(0xFF1B5E20) else neutralPaymentColor,
+                              border = BorderStroke(1.dp, if (paidStatusSelected) Color(0xFF1B5E20) else neutralPaymentBorder)
+                          ) {
+                              Box(contentAlignment = Alignment.Center) {
+                                  Text(tr("Paid in full", "पूरा भुगतान"), color = if (paidStatusSelected) Color.White else Muted, fontSize = 16.sp, fontWeight = FontWeight.Bold, maxLines = 1)
                               }
                           }
-                          if (isCredit) {
-                              Button(
-                                  onClick = { focusCreditAmount() },
-                                  modifier = Modifier.weight(1f).height(48.dp),
-                                  contentPadding = PaddingValues(2.dp),
-                                  shape = RoundedCornerShape(12.dp),
-                                  colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFB71C1C), contentColor = Color.White)
-                              ) { Text(tr("Due / credit", "बाकी / उधार"), fontSize = 16.sp, fontWeight = FontWeight.Bold, maxLines = 1) }
-                          } else {
-                              OutlinedButton(
-                                  onClick = { focusCreditAmount() },
-                                  modifier = Modifier.weight(1f).height(48.dp),
-                                  contentPadding = PaddingValues(2.dp),
-                                  shape = RoundedCornerShape(12.dp),
-                                  border = BorderStroke(1.dp, Color(0xFFB71C1C)),
-                                  colors = ButtonDefaults.outlinedButtonColors(contentColor = Color(0xFFB71C1C))
-                              ) { Text(tr("Due / credit", "बाकी / उधार"), fontSize = 16.sp, fontWeight = FontWeight.SemiBold, maxLines = 1) }
+                          Surface(
+                              modifier = Modifier.weight(1f).height(48.dp).clickable(onClick = { focusCreditAmount() }),
+                              shape = RoundedCornerShape(12.dp),
+                              color = if (isCredit) Color(0xFFB71C1C) else neutralPaymentColor,
+                              border = BorderStroke(1.dp, if (isCredit) Color(0xFFB71C1C) else neutralPaymentBorder)
+                          ) {
+                              Box(contentAlignment = Alignment.Center) {
+                                  Text(tr("Due / credit", "बाकी / उधार"), color = if (isCredit) Color.White else Muted, fontSize = 16.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+                              }
                           }
                       }
-                      if (paidStatusSelected) {
-                          Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                              listOf("Cash", "UPI", "Card", "Split").forEach { method ->
-                                  if (paymentMode == method) Button(onClick = { onPaymentMode(method) }, modifier = Modifier.weight(1f).height(46.dp), contentPadding = PaddingValues(1.dp), shape = RoundedCornerShape(12.dp)) {
-                                      Text(tr(method, method), fontSize = 14.sp, fontWeight = FontWeight.Bold)
-                                  } else OutlinedButton(onClick = { onPaymentMode(method) }, modifier = Modifier.weight(1f).height(46.dp), contentPadding = PaddingValues(1.dp), shape = RoundedCornerShape(12.dp)) {
-                                      Text(tr(method, method), fontSize = 14.sp)
+                      if ((paidStatusSelected || isCredit) && hasSplitEntries) {
+                          Surface(
+                              modifier = Modifier.fillMaxWidth(),
+                              shape = RoundedCornerShape(11.dp),
+                              color = Color(0xFFF1F5F9)
+                          ) {
+                              Row(
+                                  Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 8.dp),
+                                  horizontalArrangement = Arrangement.spacedBy(6.dp)
+                              ) {
+                                  listOf(
+                                      tr("Cash", "नकद") to splitCashAmount,
+                                      "UPI" to splitUpiAmount,
+                                      tr("Card", "कार्ड") to splitCardAmount
+                                  ).forEach { (method, amount) ->
+                                      Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                          Text(method, color = Muted, fontSize = 12.sp, maxLines = 1)
+                                          Text(
+                                              "₹${amount.toIntOrNull() ?: 0}",
+                                              color = Ink,
+                                              fontSize = 15.sp,
+                                              fontWeight = FontWeight.Bold,
+                                              maxLines = 1
+                                          )
+                                      }
                                   }
                               }
                           }
-                      }
-                      if (paymentMode == "Split") {
-                          Text(tr("Split the full bill across methods", "पूरे बिल का भुगतान तरीकों में बाँटें"), color = Muted, fontSize = 13.sp)
-                          SplitPaymentFields(splitCashAmount, splitUpiAmount, splitCardAmount, onSplitCashAmount, onSplitUpiAmount, onSplitCardAmount)
-                          if (splitPaidNow != total) Text(tr("Payment amounts must add up to ₹$total.", "भुगतान की राशि का कुल ₹$total होना चाहिए।"), color = Color(0xFFB42318), fontSize = 13.sp)
-                      }
-                      if (isCredit && hasCreditPaymentReceived) {
-                          if (!isSplitPayment) Text(tr("Received via", "राशि मिली via"), color = Muted, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
-                          if (!isSplitPayment) {
-                          Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                              listOf("Cash", "UPI", "Card").forEach { method ->
-                                  if (creditPaymentMethod == method) Button(onClick = { onCreditPaymentMethod(method) }, modifier = Modifier.weight(1f).height(46.dp), contentPadding = PaddingValues(1.dp)) {
-                                      Text(tr(method, method), fontSize = 14.sp, fontWeight = FontWeight.Bold)
-                                  } else OutlinedButton(onClick = { onCreditPaymentMethod(method) }, modifier = Modifier.weight(1f).height(46.dp), contentPadding = PaddingValues(1.dp)) {
-                                      Text(tr(method, method), fontSize = 14.sp)
-                                  }
+                          Surface(
+                              modifier = Modifier.fillMaxWidth(),
+                              shape = RoundedCornerShape(10.dp),
+                              color = if (isCredit) Color(0xFFFFF3E0) else Color(0xFFE8F5E9)
+                          ) {
+                              Row(
+                                  Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 7.dp),
+                                  horizontalArrangement = Arrangement.SpaceBetween,
+                                  verticalAlignment = Alignment.CenterVertically
+                              ) {
+                                  Text(
+                                      if (isCredit) tr("Balance due", "बाकी उधार") else tr("Left to distribute", "बाकी भुगतान"),
+                                      color = if (isCredit) Color(0xFF8D4B00) else Color(0xFF1B5E20),
+                                      fontSize = 12.sp,
+                                      fontWeight = FontWeight.SemiBold
+                                  )
+                                  Text(
+                                      "₹${(total - splitPaidNow).coerceAtLeast(0)}",
+                                      color = if (isCredit) Color(0xFF8D4B00) else Color(0xFF1B5E20),
+                                      fontSize = 16.sp,
+                                      fontWeight = FontWeight.ExtraBold
+                                  )
                               }
-                          }
                           }
                       }
                   }
@@ -1101,6 +1063,113 @@ fun BillScreen(
               Text(if (orderMode) tr("Send order request", "ऑर्डर अनुरोध भेजें") else if (editingExistingBill) tr("Save changes", "बदलाव सहेजें") else tr("Create bill", "बिल बनाएँ"), fontSize = 19.sp, fontWeight = FontWeight.Bold)
           }
       }
+    }
+    if (showPaymentDistributionDialog) {
+        val paymentIsValid = if (isCredit) validCreditAmount else validPaidAmount
+        AlertDialog(
+            onDismissRequest = {
+                showPaymentDistributionDialog = false
+                keyboard?.hide()
+                focusManager.clearFocus()
+            },
+            title = {
+                Text(
+                    if (isCredit) tr("Payment distribution · Due / credit", "भुगतान वितरण · बाकी / उधार")
+                    else tr("Payment distribution · Paid in full", "भुगतान वितरण · पूरा भुगतान"),
+                    color = Ink,
+                    fontWeight = FontWeight.Bold
+                )
+            },
+            text = {
+                Column(
+                    Modifier.heightIn(max = dialogContentMaxHeight).verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Surface(shape = RoundedCornerShape(12.dp), color = Color(0xFFF1F5F9)) {
+                        Row(
+                            Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(tr("Bill total", "बिल का कुल"), color = Muted, fontWeight = FontWeight.SemiBold)
+                            Text("₹${total.coerceAtLeast(0)}", color = Ink, fontSize = 19.sp, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                    Text(
+                        tr("Enter amounts for the methods used. Leave the others blank.", "जिन तरीकों से भुगतान मिला है उनकी राशि भरें। बाकी खाली छोड़ें।"),
+                        color = Muted,
+                        fontSize = 13.sp
+                    )
+                    SplitPaymentFields(
+                        splitCashAmount,
+                        splitUpiAmount,
+                        splitCardAmount,
+                        onSplitCashAmount,
+                        onSplitUpiAmount,
+                        onSplitCardAmount,
+                        cashModifier = Modifier
+                            .focusRequester(creditAmountFocusRequester)
+                            .onFocusChanged { state -> creditAmountFocused = state.isFocused }
+                    )
+                    Surface(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(12.dp),
+                        color = if (isCredit) Color(0xFFFFF3E0) else Color(0xFFE8F5E9)
+                    ) {
+                        Row(
+                            Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                if (isCredit) tr("Balance still due", "बाकी उधार") else tr("Amount left to distribute", "बाकी भुगतान राशि"),
+                                color = if (isCredit) Color(0xFF8D4B00) else Color(0xFF1B5E20),
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Text(
+                                "₹${(total - splitPaidNow).coerceAtLeast(0)}",
+                                color = if (isCredit) Color(0xFF8D4B00) else Color(0xFF1B5E20),
+                                fontSize = 20.sp,
+                                fontWeight = FontWeight.ExtraBold
+                            )
+                        }
+                    }
+                    Text(
+                        when {
+                            isCredit && validCreditAmount -> tr("₹$splitPaidNow received · ₹${(total - splitPaidNow).coerceAtLeast(0)} remains due", "₹$splitPaidNow प्राप्त · ₹${(total - splitPaidNow).coerceAtLeast(0)} बाकी")
+                            isCredit && splitPaidNow >= total -> tr("For credit, the amount paid now must be less than ₹$total.", "उधार में अभी दी गई राशि ₹$total से कम होनी चाहिए।")
+                            isCredit -> tr("Enter an amount greater than ₹0 and below ₹$total.", "₹0 से अधिक और ₹$total से कम राशि भरें।")
+                            validPaidAmount -> tr("Payment distribution matches the bill total.", "भुगतान का कुल बिल की राशि के बराबर है।")
+                            splitPaidNow > total -> tr("Amounts exceed the bill total by ₹${splitPaidNow - total}.", "राशि बिल के कुल से ₹${splitPaidNow - total} अधिक है।")
+                            else -> tr("Cash, UPI, and Card must add up to ₹$total.", "Cash, UPI और Card की कुल राशि ₹$total होनी चाहिए।")
+                        },
+                        color = if (paymentIsValid) Color(0xFF1B5E20) else Color(0xFFB3261E),
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showPaymentDistributionDialog = false
+                        keyboard?.hide()
+                        focusManager.clearFocus()
+                    },
+                    enabled = paymentIsValid
+                ) { Text(tr("Done", "हो गया"), color = if (paymentIsValid) Teal else Muted) }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = {
+                        showPaymentDistributionDialog = false
+                        keyboard?.hide()
+                        focusManager.clearFocus()
+                    }
+                ) { Text(tr("Close", "बंद करें")) }
+            }
+        )
     }
     if (showSaveChangesConfirmation) {
         AlertDialog(
