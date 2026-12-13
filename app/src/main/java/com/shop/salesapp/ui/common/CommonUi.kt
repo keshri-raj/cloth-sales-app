@@ -17,6 +17,8 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.Star
+import androidx.compose.material.icons.rounded.StarOutline
 import androidx.compose.material.icons.rounded.Inventory2
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Share
@@ -64,12 +66,29 @@ fun ScreenHeader(
     syncEnabled: Boolean = true,
     onShare: (() -> Unit)? = null,
     onClear: (() -> Unit)? = null,
-    clearEnabled: Boolean = true
+    clearEnabled: Boolean = true,
+    premiumActive: Boolean = false,
+    premiumEnabled: Boolean = true,
+    onPremiumClick: (() -> Unit)? = null
 ) {
     Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
         IconButton(onClick = onBack, modifier = Modifier.size(52.dp)) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Go back", tint = Ink) }
         Spacer(Modifier.width(8.dp))
         Text(title, fontSize = 24.sp, fontWeight = FontWeight.Bold, color = Ink, modifier = Modifier.weight(1f))
+        if (onPremiumClick != null) {
+            IconButton(onClick = onPremiumClick, enabled = premiumEnabled, modifier = Modifier.size(44.dp)) {
+                Icon(
+                    imageVector = if (premiumActive) Icons.Rounded.Star else Icons.Rounded.StarOutline,
+                    contentDescription = if (premiumActive) tr("Premium enabled", "प्रीमियम चालू है") else tr("Enable Premium", "प्रीमियम चालू करें"),
+                    tint = when {
+                        !premiumEnabled -> Muted.copy(alpha = 0.5f)
+                        premiumActive -> Color(0xFFFFB300)
+                        else -> Color(0xFF9A6B00)
+                    },
+                    modifier = Modifier.size(26.dp)
+                )
+            }
+        }
         if (onClear != null) {
             TextButton(onClick = onClear, enabled = clearEnabled) {
                 Text(tr("Clear", "साफ़ करें"), color = if (clearEnabled) Teal else Muted)

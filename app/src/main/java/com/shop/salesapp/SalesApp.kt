@@ -1993,16 +1993,7 @@ internal fun SalesApp(operationScope: CoroutineScope) {
                             if (token != null && api.isConfigured) operationScope.launch { syncPendingCustomerUploads(token) }
                         }
                     },
-                    onPaymentMode = { mode ->
-                        if (mode in setOf("Credit", "Paid") && paymentMode != mode) {
-                            creditAmountReceived = ""
-                            creditPaymentMethod = ""
-                            splitCashAmount = ""
-                            splitUpiAmount = ""
-                            splitCardAmount = ""
-                        }
-                        paymentMode = mode
-                    },
+                    onPaymentMode = { mode -> paymentMode = mode },
                     onDiscountValue = { billDiscountValue = it },
                     onDiscountEnabled = { enabled ->
                         billDiscountEnabled = enabled
