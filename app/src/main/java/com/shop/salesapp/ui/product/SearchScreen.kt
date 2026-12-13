@@ -36,6 +36,7 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CheckboxDefaults
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -93,7 +94,6 @@ fun SearchScreen(
     onAddSelected: (List<Product>) -> Unit
 ) {
     var selectedProduct by remember { mutableStateOf<Product?>(null) }
-    var multiSelect by remember { mutableStateOf(false) }
     var selectedSkus by remember { mutableStateOf(setOf<String>()) }
     val keyboard = LocalSoftwareKeyboardController.current
     val results = (if (query.isBlank()) products else products.filter {
@@ -128,11 +128,16 @@ fun SearchScreen(
             },
             shape = RoundedCornerShape(16.dp)
         )
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-            TextButton(onClick = {
-                multiSelect = !multiSelect
-                selectedSkus = emptySet()
-            }) { Text(if (multiSelect) tr("Cancel selection", "चयन रद्द करें") else tr("Select multiple", "कई चुनें")) }
+        Row(Modifier.fillMaxWidth().padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                tr("Tick items to add more than one", "एक से ज़्यादा जोड़ने के लिए कपड़ों पर टिक करें"),
+                modifier = Modifier.weight(1f),
+                color = Muted,
+                fontSize = 13.sp
+            )
+            if (selectedSkus.isNotEmpty()) {
+                Text(tr("${selectedSkus.size} selected", "${selectedSkus.size} चुने"), color = Teal, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+            }
         }
         Spacer(Modifier.height(10.dp))
         LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp), contentPadding = PaddingValues(bottom = 18.dp)) {
@@ -141,7 +146,6 @@ fun SearchScreen(
                     product = product,
                     orderMode = orderMode,
                     imageLoader = imageLoader,
-                    multiSelect = multiSelect,
                     selected = product.sku in selectedSkus,
                     onToggle = { selected -> selectedSkus = if (selected) selectedSkus + product.sku else selectedSkus - product.sku },
                     onAdd = { onAddToBill(product) },
@@ -150,9 +154,9 @@ fun SearchScreen(
             }
             if (results.isEmpty()) item { Text(tr("No cloth found. Try another name or code.", "कपड़ा नहीं मिला। दूसरा नाम या कोड आज़माएँ।"), color = Muted, fontSize = 17.sp, modifier = Modifier.padding(8.dp)) }
         }
-        if (multiSelect && selectedSkus.isNotEmpty()) {
+        if (selectedSkus.isNotEmpty()) {
             Button(
-                onClick = { onAddSelected(results.filter { it.sku in selectedSkus }) },
+                onClick = { onAddSelected(products.filter { it.sku in selectedSkus && (orderMode || it.stock > 0) }) },
                 modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp)
             ) { Text(tr("Add selected (${selectedSkus.size})", "चुने हुए जोड़ें (${selectedSkus.size})")) }
         }
@@ -228,27 +232,48 @@ fun BillSearchProductCard(
     product: Product,
     orderMode: Boolean,
     imageLoader: suspend (String) -> ByteArray?,
-    multiSelect: Boolean,
     selected: Boolean,
     onToggle: (Boolean) -> Unit,
     onAdd: () -> Unit,
     onDetails: () -> Unit
 ) {
     Card(
-        onClick = { if (multiSelect) { if (orderMode || product.stock > 0) onToggle(!selected) } else onDetails() },
+        onClick = onDetails,
         shape = RoundedCornerShape(16.dp),
-        colors = CardDefaults.cardColors(containerColor = Color.White),
-        border = BorderStroke(1.dp, Color(0xFFE1E8E7))
+        colors = CardDefaults.cardColors(containerColor = if (selected) Color(0xFFEAF5EA) else Color.White),
+        border = BorderStroke(1.dp, if (selected) Color(0xFF2E7D32) else Color(0xFFE1E8E7))
     ) {
         Row(
             Modifier.fillMaxWidth().padding(10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp)
+            verticalAlignment = Alignment.Top,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            BillClothThumbnail(product, imageLoader, Modifier.size(76.dp))
-            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+            Box(Modifier.size(width = 100.dp, height = 115.dp)) {
+                BillClothThumbnail(product, imageLoader, Modifier.fillMaxSize())
+                Surface(
+                    modifier = Modifier.align(Alignment.TopStart).padding(3.dp).size(30.dp),
+                    shape = RoundedCornerShape(7.dp),
+                    color = if (selected) Color(0xFF2E7D32) else Color(0xFFF4F9F4),
+                    border = BorderStroke(1.dp, Color(0xFF2E7D32))
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                    Checkbox(
+                        checked = selected,
+                        onCheckedChange = onToggle,
+                        enabled = orderMode || product.stock > 0,
+                        colors = CheckboxDefaults.colors(
+                            checkedColor = Color(0xFF2E7D32),
+                            uncheckedColor = Color(0xFF387442),
+                            checkmarkColor = Color.White
+                        ),
+                        modifier = Modifier.size(28.dp)
+                    )
+                    }
+                }
+            }
+            Column(Modifier.weight(1f).padding(top = 4.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                 Text(product.name, fontSize = 17.sp, fontWeight = FontWeight.Bold, color = Ink, maxLines = 1)
-                if (product.sizeVariant.isNotBlank()) Text(product.sizeVariant, fontSize = 12.sp, color = Muted, maxLines = 1)
+                Text(product.sizeVariant.ifBlank { " " }, fontSize = 12.sp, color = Muted, maxLines = 1)
                 Text(tr("ID", "आईडी") + ": ${product.sku}", fontSize = 13.sp, color = Muted, maxLines = 1)
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text("₹${product.price}${if (product.priceUnit() != "PIECE") "/${unitShort(product.priceUnit())}" else ""}", fontSize = 16.sp, fontWeight = FontWeight.Bold, color = Ink, maxLines = 1)
@@ -279,11 +304,10 @@ fun BillSearchProductCard(
                     }
                 }
             }
-            if (multiSelect) Checkbox(checked = selected, onCheckedChange = onToggle, enabled = orderMode || product.stock > 0)
-            else IconButton(
+            IconButton(
                 onClick = onAdd,
                 enabled = orderMode || product.stock > 0,
-                modifier = Modifier.size(48.dp).background(if (orderMode || product.stock > 0) ClothActionBlue else Color(0xFFE7E9EC), CircleShape)
+                modifier = Modifier.padding(top = 4.dp).size(44.dp).background(if (orderMode || product.stock > 0) ClothActionBlue else Color(0xFFE7E9EC), CircleShape)
             ) {
                 Icon(Icons.Rounded.Add, contentDescription = if (orderMode) tr("Add to order", "ऑर्डर में जोड़ें") else tr("Add to bill", "बिल में जोड़ें"), tint = if (orderMode || product.stock > 0) Ink else Muted, modifier = Modifier.size(26.dp))
             }
