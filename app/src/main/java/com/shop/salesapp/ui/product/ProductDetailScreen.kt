@@ -5,6 +5,7 @@ import android.graphics.BitmapFactory
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -19,6 +20,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
@@ -51,6 +54,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -63,6 +67,8 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.shop.salesapp.Product
+import com.shop.salesapp.ProductHistoryEvent
+import com.shop.salesapp.ShopInvoice
 import com.shop.salesapp.ProductImageCache
 import com.shop.salesapp.createQrBitmap
 import com.shop.salesapp.ui.common.DetailLine
@@ -80,8 +86,10 @@ import com.shop.salesapp.ui.theme.StockBadgeBlue
 import com.shop.salesapp.ui.theme.Teal
 import com.shop.salesapp.ui.theme.tr
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
 fun ProductDetailScreen(
     padding: PaddingValues,
@@ -90,6 +98,8 @@ fun ProductDetailScreen(
     connected: Boolean,
     uploading: Boolean,
     imageLoader: suspend (String) -> ByteArray?,
+    loadHistory: suspend (String) -> List<ProductHistoryEvent>,
+    loadHistoryBill: suspend (String) -> ShopInvoice,
     onTakePhoto: () -> Unit,
     onChoosePhoto: () -> Unit,
     onAvailabilityChange: (Boolean) -> Unit,
@@ -104,12 +114,30 @@ fun ProductDetailScreen(
     var savingEdit by remember(product.sku) { mutableStateOf(false) }
     var showAddStock by remember(product.sku) { mutableStateOf(false) }
     var savingStock by remember(product.sku) { mutableStateOf(false) }
+    val pager = rememberPagerState(pageCount = { 2 })
+    val scope = rememberCoroutineScope()
     val qrBitmap = remember(product.sku) { createQrBitmap(product.sku).asImageBitmap() }
     Column(Modifier.fillMaxSize().padding(padding).padding(horizontal = 18.dp)) {
         Spacer(Modifier.height(8.dp))
         ScreenHeader(tr("Item details", "कपड़े की जानकारी"), onBack)
+        Row(Modifier.fillMaxWidth()) {
+            listOf(tr("Details", "जानकारी"), tr("History", "इतिहास")).forEachIndexed { index, label ->
+                Column(
+                    Modifier.weight(1f).clickable { scope.launch { pager.animateScrollToPage(index) } },
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    Text(label, Modifier.padding(vertical = 12.dp), color = if (pager.currentPage == index) Ink else Muted,
+                        fontWeight = if (pager.currentPage == index) FontWeight.Bold else FontWeight.Medium)
+                    Spacer(Modifier.fillMaxWidth().height(3.dp).background(if (pager.currentPage == index) Ink else Color.Transparent))
+                }
+            }
+        }
+        HorizontalPager(state = pager, modifier = Modifier.weight(1f), reverseLayout = true) { page ->
+          if (page == 1) {
+            ProductHistoryPage(product, loadHistory, loadHistoryBill)
+          } else {
         Column(
-            Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(bottom = 12.dp),
+            Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(bottom = 12.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             ProductPhoto(
@@ -197,6 +225,8 @@ fun ProductDetailScreen(
                     Text(if (isAdministrator) tr("Delete", "हटाएँ") else tr("Request delete", "हटाने का अनुरोध"))
                 }
             }
+        }
+          }
         }
     }
     if (showEdit) {

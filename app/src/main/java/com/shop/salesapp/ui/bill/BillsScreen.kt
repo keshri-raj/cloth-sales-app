@@ -4,6 +4,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -29,6 +30,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Cancel
 import androidx.compose.material.icons.rounded.CalendarToday
+import androidx.compose.material.icons.automirrored.rounded.AssignmentReturn
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.DeleteOutline
@@ -67,6 +69,8 @@ import androidx.core.graphics.drawable.toBitmap
 import com.shop.salesapp.CustomerCache
 import com.shop.salesapp.DeletionRequest
 import com.shop.salesapp.ShopInvoice
+import com.shop.salesapp.PartialReturnRequest
+import com.shop.salesapp.InvoiceLine
 import com.shop.salesapp.ui.common.AdminDeletionRequestsSection
 import com.shop.salesapp.ui.common.DetailLine
 import com.shop.salesapp.ui.common.ScreenHeader
@@ -82,6 +86,8 @@ import com.shop.salesapp.ui.theme.Muted
 import com.shop.salesapp.ui.theme.SoftBlue
 import com.shop.salesapp.ui.theme.Teal
 import com.shop.salesapp.ui.theme.tr
+import java.util.UUID
+import kotlin.math.roundToInt
 
 @Composable
 fun WhatsAppShareIconButton(onClick: () -> Unit, enabled: Boolean, sharing: Boolean) {
@@ -119,13 +125,21 @@ fun BillsScreen(
     onSync: () -> Unit,
     onOpenPdf: (ShopInvoice) -> Unit,
     onShareBill: (ShopInvoice) -> Unit,
-    sharingBillNumber: String?
+    sharingBillNumber: String?,
+    onPartialReturn: (PartialReturnRequest, (String?) -> Unit) -> Unit
 ) {
     val searchText = phone.trim()
     val searchDigits = CustomerCache.normalizePhone(searchText)
     var statusFilter by remember { mutableStateOf("All") }
     var selectedBillDetails by remember { mutableStateOf<ShopInvoice?>(null) }
     var billToEdit by remember { mutableStateOf<ShopInvoice?>(null) }
+    var returnTarget by remember { mutableStateOf<Pair<ShopInvoice, InvoiceLine>?>(null) }
+    var returnQuantity by remember { mutableStateOf("") }
+    var returnMeasureQuantity by remember { mutableStateOf("") }
+    var refundMethod by remember { mutableStateOf("Cash") }
+    var returnReason by remember { mutableStateOf("") }
+    var returnError by remember { mutableStateOf<String?>(null) }
+    var submittingReturn by remember { mutableStateOf(false) }
     val searchedBills = if (searchText.isBlank()) bills else bills.filter {
         it.number.contains(searchText, ignoreCase = true) ||
             it.customerName.contains(searchText, ignoreCase = true) ||
@@ -311,9 +325,25 @@ fun BillsScreen(
                                 border = BorderStroke(1.dp, if (line.voided) Color(0xFFD96C65) else Color(0xFFD5E5EA))
                             ) {
                                 Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                                    val remainingQuantity = (line.quantity - line.returnedQuantity).coerceAtLeast(0.0)
                                     Row(verticalAlignment = Alignment.CenterVertically) {
                                         Text("${index + 1}. ${line.name}", color = Ink, fontSize = 16.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
                                         if (line.voided) Text(tr("VOIDED", "रद्द"), color = Color(0xFFB3261E), fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                        else if (line.lineId > 0 && remainingQuantity > 0.0001) {
+                                            IconButton(
+                                                onClick = {
+                                                    returnTarget = bill to line
+                                                    returnQuantity = ""
+                                                    returnMeasureQuantity = ""
+                                                    refundMethod = "Cash"
+                                                    returnReason = ""
+                                                    returnError = null
+                                                },
+                                                modifier = Modifier.size(42.dp).background(Color(0xFFFFF1DF), CircleShape)
+                                            ) {
+                                                Icon(Icons.AutoMirrored.Rounded.AssignmentReturn, contentDescription = tr("Return item", "सामान वापस करें"), tint = Color(0xFF9B4E22))
+                                            }
+                                        }
                                     }
                                     Text("${line.sku} · ${line.category}", color = Muted, fontSize = 13.sp)
                                     val unit = line.quantityUnit()
@@ -323,6 +353,10 @@ fun BillsScreen(
                                     val priceLabelUnit = priceUnit
                                     Text("$quantityLabel × ₹${line.unitPrice}${if (priceLabelUnit == "PIECE") "" else "/${unitShort(priceLabelUnit)}"} = ₹${line.lineTotal}", color = Teal, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
                                     if (line.discount > 0) Text(tr("Discount: ₹${line.discount}", "छूट: ₹${line.discount}"), color = Muted, fontSize = 13.sp)
+                                    if (line.returnedQuantity > 0) {
+                                        val returnedLabel = if (measured) "${formatQuantity(line.returnedQuantity)} ${unitShort(unit)} · ${formatQuantity(line.returnedMeasureQuantity)} ${unitShort(priceUnit)}" else "${formatQuantity(line.returnedQuantity)}${if (unit == "PIECE") "" else " ${unitShort(unit)}"}"
+                                        Text(tr("Returned: $returnedLabel · ₹${line.returnedAmount}", "वापस: $returnedLabel · ₹${line.returnedAmount}"), color = Color(0xFF9B4E22), fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                                    }
                                 }
                             }
                         }
@@ -334,6 +368,99 @@ fun BillsScreen(
             confirmButton = {
                 TextButton(onClick = { selectedBillDetails = null }) { Text(tr("Close", "बंद करें")) }
             }
+        )
+    }
+    returnTarget?.let { (bill, line) ->
+        val unit = line.quantityUnit()
+        val measured = line.requiresMeasuredQuantity()
+        val priceUnit = line.priceUnit()
+        val remainingQuantity = (line.quantity - line.returnedQuantity).coerceAtLeast(0.0)
+        val remainingMeasure = (line.measureQuantity - line.returnedMeasureQuantity).coerceAtLeast(0.0)
+        val qty = returnQuantity.toDoubleOrNull() ?: 0.0
+        val measure = returnMeasureQuantity.toDoubleOrNull() ?: 0.0
+        val amountBasis = if (measured) measure else qty
+        val remainingBasis = if (measured) remainingMeasure else remainingQuantity
+        val remainingValue = (line.lineTotal - line.returnedAmount).coerceAtLeast(0)
+        val estimatedAmount = if (amountBasis > 0 && remainingBasis > 0) {
+            (remainingValue * amountBasis / remainingBasis).roundToInt().coerceAtMost(remainingValue)
+        } else 0
+        val invalidReturnMessage = tr("Enter a valid amount within the returnable quantity and weight.", "वापसी योग्य मात्रा और वजन के भीतर सही मान दर्ज करें।")
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { if (!submittingReturn) returnTarget = null },
+            title = { Text(tr("Return quantity", "वापसी की मात्रा"), color = Ink, fontWeight = FontWeight.Bold) },
+            text = {
+                Column(
+                    Modifier.fillMaxWidth().heightIn(max = 520.dp).verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(line.name, color = Ink, fontWeight = FontWeight.SemiBold)
+                    Text(tr("Sold: ${formatQuantity(line.quantity)} ${unitShort(unit)} · Returnable: ${formatQuantity(remainingQuantity)} ${unitShort(unit)}", "बिका: ${formatQuantity(line.quantity)} ${unitShort(unit)} · वापसी योग्य: ${formatQuantity(remainingQuantity)} ${unitShort(unit)}"), color = Muted, fontSize = 13.sp)
+                    OutlinedTextField(
+                        value = returnQuantity,
+                        onValueChange = { returnQuantity = it.filter { char -> char.isDigit() || char == '.' } ; returnError = null },
+                        modifier = Modifier.fillMaxWidth(), singleLine = true,
+                        label = { Text(tr("Quantity to return (${unitShort(unit)})", "वापस की मात्रा (${unitShort(unit)})")) },
+                        keyboardOptions = KeyboardOptions(keyboardType = if (line.fractionalQuantity) KeyboardType.Decimal else KeyboardType.Number)
+                    )
+                    if (measured) {
+                        Text(tr("Original measured amount: ${formatQuantity(line.measureQuantity)} ${unitShort(priceUnit)} · Still returnable: ${formatQuantity(remainingMeasure)} ${unitShort(priceUnit)}", "मूल वजन/लंबाई: ${formatQuantity(line.measureQuantity)} ${unitShort(priceUnit)} · वापसी योग्य: ${formatQuantity(remainingMeasure)} ${unitShort(priceUnit)}"), color = Muted, fontSize = 13.sp)
+                        OutlinedTextField(
+                            value = returnMeasureQuantity,
+                            onValueChange = { returnMeasureQuantity = it.filter { char -> char.isDigit() || char == '.' }; returnError = null },
+                            modifier = Modifier.fillMaxWidth(), singleLine = true,
+                            label = { Text(tr("Actual returned ${unitShort(priceUnit)}", "वापस किया गया ${unitShort(priceUnit)}")) },
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal)
+                        )
+                    }
+                    Text(tr("Estimated amount: ₹$estimatedAmount", "अनुमानित राशि: ₹$estimatedAmount"), color = Teal, fontWeight = FontWeight.Bold)
+                    Text(tr("Refund to", "रिफंड का तरीका"), color = Ink, fontWeight = FontWeight.SemiBold)
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        listOf("Cash", "UPI", "Card", "Wallet").forEach { method ->
+                            val selected = refundMethod == method
+                            Surface(
+                                modifier = Modifier.weight(1f).height(38.dp).clickable { refundMethod = method },
+                                shape = RoundedCornerShape(10.dp),
+                                color = if (selected) Color(0xFFFFE8DC) else Color.White,
+                                border = BorderStroke(1.dp, if (selected) Color(0xFFC45126) else Color(0xFFD5D5DB))
+                            ) {
+                                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                    Text(method, color = if (selected) Color(0xFF9B3F1C) else Ink, fontSize = 13.sp, fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium, maxLines = 1)
+                                }
+                            }
+                        }
+                    }
+                    OutlinedTextField(
+                        value = returnReason, onValueChange = { returnReason = it }, modifier = Modifier.fillMaxWidth(),
+                        singleLine = true, label = { Text(tr("Reason (optional)", "कारण (ज़रूरी नहीं)")) }
+                    )
+                    returnError?.let { Text(it, color = Color(0xFFB3261E), fontSize = 13.sp) }
+                }
+            },
+            confirmButton = {
+                TextButton(enabled = !submittingReturn, onClick = {
+                    val validQty = qty > 0 && qty <= remainingQuantity + 0.0001 && (line.fractionalQuantity || kotlin.math.abs(qty - kotlin.math.round(qty)) < 0.0001)
+                    val validMeasure = !measured || (measure > 0 && measure <= remainingMeasure + 0.0001)
+                    if (!validQty || !validMeasure) {
+                        returnError = invalidReturnMessage
+                        return@TextButton
+                    }
+                    submittingReturn = true
+                    returnError = null
+                    onPartialReturn(
+                        PartialReturnRequest(bill.number, line.lineId, qty, if (measured) measure else 0.0, "REFUND", refundMethod, returnReason.trim(), UUID.randomUUID().toString())
+                    ) { error ->
+                        submittingReturn = false
+                        if (error == null) {
+                            returnTarget = null
+                            onSync()
+                        } else returnError = error
+                    }
+                }) {
+                    if (submittingReturn) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+                    else Text(tr("Confirm return", "वापसी की पुष्टि करें"))
+                }
+            },
+            dismissButton = { TextButton(enabled = !submittingReturn, onClick = { returnTarget = null }) { Text(tr("Cancel", "रद्द करें")) } }
         )
     }
     billToEdit?.let { bill ->

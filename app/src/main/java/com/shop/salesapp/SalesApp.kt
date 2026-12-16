@@ -2349,7 +2349,22 @@ internal fun SalesApp(operationScope: CoroutineScope) {
                     },
                         onOpenPdf = { bill -> openBillPdf(bill) },
                     onShareBill = { bill -> shareBillPdf(bill) },
-                    sharingBillNumber = sharingBillNumber
+                    sharingBillNumber = sharingBillNumber,
+                    onPartialReturn = { returnRequest, complete ->
+                        val token = idToken
+                        if (token == null || !api.isConfigured) {
+                            complete("Sign in to Shop before recording a return.")
+                        } else operationScope.launch {
+                            runCatchingCancellable {
+                                withContext(Dispatchers.IO) { api.partialReturn(token, returnRequest) }
+                            }.onSuccess {
+                                complete(null)
+                                syncBillsAndPayments(token)
+                                runCatchingCancellable { withContext(Dispatchers.IO) { api.products(token, "") } }
+                                    .onSuccess { result -> products.clear(); products.addAll(result); ProductCache.save(context, result) }
+                            }.onFailure { error -> complete(error.message ?: "Could not record this return.") }
+                        }
+                    }
                 )
                 Screen.Payments -> PaymentsScreen(
                     padding = insets,
@@ -2506,6 +2521,14 @@ internal fun SalesApp(operationScope: CoroutineScope) {
                         imageLoader = { id ->
                             val token = idToken ?: return@ProductDetailScreen null
                             runCatchingCancellable { withContext(Dispatchers.IO) { api.productImage(token, id) } }.getOrNull()
+                        },
+                        loadHistory = { sku ->
+                            val token = idToken ?: error("Sign in to view stock history.")
+                            withContext(Dispatchers.IO) { api.productHistory(token, sku) }
+                        },
+                        loadHistoryBill = { number ->
+                            val token = idToken ?: error("Sign in to view this bill.")
+                            withContext(Dispatchers.IO) { api.historyBill(token, number) }
                         },
                         onTakePhoto = {
                             if (!api.isConfigured || idToken == null) message = "Sign in to Shop before saving a product picture."

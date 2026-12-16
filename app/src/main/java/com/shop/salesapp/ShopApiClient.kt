@@ -47,6 +47,11 @@ data class CreatedInvoice(
     val paymentBreakdown: Map<String, Int> = emptyMap()
 )
 data class InvoicePdf(val fileName: String, val mimeType: String, val bytes: ByteArray)
+data class ProductHistoryEvent(
+    val id: String, val type: String, val date: String, val quantity: Double,
+    val customer: String = "", val invoiceNumber: String = "", val reason: String = "",
+    val reference: String = "", val dayEndStock: Double? = null
+)
 data class InvoiceLine(
     val sku: String,
     val name: String,
@@ -59,7 +64,11 @@ data class InvoiceLine(
     val fractionalQuantity: Boolean = false,
     val unit: String = if (fractionalQuantity) "METRE" else "PIECE",
     val measureQuantity: Double = 0.0,
-    val pricingUnit: String = ""
+    val pricingUnit: String = "",
+    val lineId: Int = 0,
+    val returnedQuantity: Double = 0.0,
+    val returnedMeasureQuantity: Double = 0.0,
+    val returnedAmount: Int = 0
 )
 data class ShopInvoice(
     val number: String,
@@ -76,7 +85,19 @@ data class ShopInvoice(
     val subtotal: Int = 0,
     val discount: Int = 0,
     val miscellaneousExtra: Int = 0,
-    val paymentBreakdown: Map<String, Int> = emptyMap()
+    val paymentBreakdown: Map<String, Int> = emptyMap(),
+    val returnedAmount: Int = 0,
+    val storeCreditIssued: Int = 0
+)
+data class PartialReturnRequest(
+    val invoiceNumber: String,
+    val lineId: Int,
+    val quantity: Double,
+    val measureQuantity: Double,
+    val settlement: String,
+    val refundMethod: String,
+    val reason: String,
+    val requestId: String
 )
 data class PaymentReceipt(
     val id: String,
@@ -274,7 +295,42 @@ class ShopApiClient(baseUrl: String) {
         val response = request("listBills", idToken, JSONObject().put("phone", phone))
         val rows = response.optJSONArray("bills") ?: JSONArray()
         return (0 until rows.length()).mapNotNull { index ->
+            rows.optJSONObject(index)?.toShopInvoice()
+        }
+    }
+
+    fun partialReturn(idToken: String, returnRequest: PartialReturnRequest) {
+        request("partialReturn", idToken, JSONObject()
+            .put("invoiceNumber", returnRequest.invoiceNumber)
+            .put("lineId", returnRequest.lineId)
+            .put("quantity", returnRequest.quantity)
+            .put("measureQuantity", returnRequest.measureQuantity)
+            .put("settlement", returnRequest.settlement)
+            .put("refundMethod", returnRequest.refundMethod)
+            .put("reason", returnRequest.reason)
+            .put("requestId", returnRequest.requestId))
+    }
+
+    fun productHistory(idToken: String, sku: String): List<ProductHistoryEvent> {
+        val rows = request("productHistory", idToken, JSONObject().put("sku", sku)).optJSONArray("events") ?: JSONArray()
+        return (0 until rows.length()).mapNotNull { index ->
             val row = rows.optJSONObject(index) ?: return@mapNotNull null
+            ProductHistoryEvent(
+                id = row.optString("id"), type = row.optString("type"), date = row.optString("date"),
+                quantity = row.optDouble("quantity", 0.0), customer = row.optString("customer"),
+                invoiceNumber = row.optString("invoiceNumber"), reason = row.optString("reason"),
+                reference = row.optString("reference"),
+                dayEndStock = if (row.has("dayEndStock")) row.optDouble("dayEndStock").takeIf { it.isFinite() } else null
+            )
+        }
+    }
+
+    fun historyBill(idToken: String, number: String): ShopInvoice =
+        (request("historyBill", idToken, JSONObject().put("invoiceNumber", number)).optJSONObject("bill")
+            ?: error("Bill not found.")).toShopInvoice()
+
+    private fun JSONObject.toShopInvoice(): ShopInvoice {
+            val row = this
             val itemRows = row.optJSONArray("items") ?: JSONArray()
             val invoiceItems = (0 until itemRows.length()).mapNotNull { itemIndex ->
                 val item = itemRows.optJSONObject(itemIndex) ?: return@mapNotNull null
@@ -290,12 +346,16 @@ class ShopApiClient(baseUrl: String) {
                     fractionalQuantity = item.optBoolean("fractionalQuantity", false),
                     unit = item.optString("unit").ifBlank { if (item.optBoolean("fractionalQuantity", false)) "METRE" else "PIECE" },
                     measureQuantity = item.optDouble("measureQuantity", 0.0).takeIf { it.isFinite() } ?: 0.0,
-                    pricingUnit = item.optString("pricingUnit")
+                    pricingUnit = item.optString("pricingUnit"),
+                    lineId = item.optInt("lineId"),
+                    returnedQuantity = item.optDouble("returnedQuantity", 0.0),
+                    returnedMeasureQuantity = item.optDouble("returnedMeasureQuantity", 0.0),
+                    returnedAmount = item.optDouble("returnedAmount", 0.0).toInt()
                 )
             }
             val paymentMode = row.optString("paymentMode")
             val total = row.optDouble("total").toInt()
-            ShopInvoice(
+            return ShopInvoice(
                 number = row.optString("invoiceNumber"),
                 date = row.optString("date"),
                 customerName = row.optString("customerName"),
@@ -312,9 +372,10 @@ class ShopApiClient(baseUrl: String) {
                 miscellaneousExtra = row.optDouble("miscellaneousExtra", 0.0).toInt(),
                 paymentBreakdown = row.optJSONObject("paymentBreakdown")?.let { breakdown ->
                     mapOf("Cash" to breakdown.optDouble("Cash").toInt(), "UPI" to breakdown.optDouble("UPI").toInt(), "Card" to breakdown.optDouble("Card").toInt()).filterValues { it > 0 }
-                } ?: emptyMap()
+                } ?: emptyMap(),
+                returnedAmount = row.optDouble("returnedAmount", 0.0).toInt(),
+                storeCreditIssued = row.optDouble("storeCreditIssued", 0.0).toInt()
             )
-        }
     }
 
     fun invoicePdf(idToken: String, invoiceNumber: String): InvoicePdf {

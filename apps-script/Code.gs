@@ -17,10 +17,11 @@ const APP = {
     Customers: ['Customer ID', 'Customer Name', 'Phone', 'Email', 'City / Address', 'Customer Type', 'Total Orders', 'Total Spent', 'Last Purchase Date'],
     'Sales Invoices': ['Invoice #', 'Date', 'Customer ID', 'Customer Name', 'Items', 'Invoice Total', 'Gross Profit', 'Payment Mode', 'Invoice File', 'Customer Phone', 'Status', 'Miscellaneous Extra'],
     'Sales Items': ['Invoice #', 'Date', 'SKU', 'Product Name', 'Category', 'Quantity', 'Unit Price', 'Discount', 'Line Total', 'COGS', 'Gross Profit', 'Status', 'Unit', 'Pricing Unit', 'Measure Quantity'],
+    'Sales Returns': ['Return ID', 'Date', 'Invoice #', 'Sales Item Row', 'Customer ID', 'Customer Name', 'Customer Phone', 'SKU', 'Product Name', 'Quantity Returned', 'Unit', 'Measure Quantity Returned', 'Pricing Unit', 'Unit Price', 'Return Amount', 'Settlement', 'Refund Method', 'Credit Issued', 'Reason', 'Processed By', 'Status', 'Client Request ID'],
     Payments: ['Payment ID', 'Date', 'Customer ID', 'Customer Phone', 'Invoice #', 'Amount', 'Payment Method', 'Received By', 'Notes', 'Receipt #', 'Client Request ID', 'Status'],
     'Stock Adjustments': ['Adjustment ID', 'Date', 'SKU', 'Quantity Added', 'Reason', 'Adjusted By'],
   },
-  primaryKey: { Inventory: 'SKU', Customers: 'Customer ID', 'Sales Invoices': 'Invoice #', 'Sales Items': 'Invoice #', Payments: 'Payment ID', 'Stock Adjustments': 'Adjustment ID' },
+  primaryKey: { Inventory: 'SKU', Customers: 'Customer ID', 'Sales Invoices': 'Invoice #', 'Sales Items': 'Invoice #', 'Sales Returns': 'Return ID', Payments: 'Payment ID', 'Stock Adjustments': 'Adjustment ID' },
 };
 
 function doGet(event) {
@@ -107,6 +108,19 @@ function dispatchApi_(request) {
         break;
       case 'listBills':
         result = { bills: listBills_(config, String(payload.phone || '')) };
+        break;
+      case 'productHistory':
+        result = { events: productHistory_(config, String(payload.sku || '').trim()) };
+        break;
+      case 'partialReturn':
+        result = withWriteLock_(function () { return partialReturn_(config, payload, user.email); });
+        break;
+      case 'historyBill':
+        const historyNumber = String(payload.invoiceNumber || '').trim();
+        if (!historyNumber) throw apiError_('Choose a bill.', 400);
+        const historyBill = listBills_(config, '', historyNumber)[0];
+        if (!historyBill) throw apiError_('This bill was not found.', 404);
+        result = { bill: historyBill };
         break;
       case 'invoicePdf':
         result = invoicePdf_(config, payload);
@@ -528,6 +542,218 @@ function addStockAdjustment_(config, payload, adminEmail) {
   return { sku: sku, quantityAdded: quantity };
 }
 
+function historyDate_(value) {
+  if (typeof value === 'number' && Number.isFinite(value) && value > 0) {
+    return Utilities.formatDate(new Date(Date.UTC(1899, 11, 30) + value * 86400000), 'UTC', 'yyyy-MM-dd');
+  }
+  const text = String(value || '').trim();
+  const match = text.match(/^(\d{4}-\d{2}-\d{2})/);
+  return match ? match[1] : '';
+}
+
+// Purchase Items is an optional legacy tab used by the inventory formula.
+function purchaseHistory_(config, sku) {
+  const sheet = SpreadsheetApp.openById(config.spreadsheetId).getSheetByName('Purchase Items');
+  if (!sheet) return [];
+  const values = Sheets.Spreadsheets.Values.get(config.spreadsheetId, "'Purchase Items'!A1:Z" + APP.maxRows, {
+    valueRenderOption: 'UNFORMATTED_VALUE',
+  }).values || [];
+  const headers = (values[0] || []).map(function (v) { return String(v).trim().toLowerCase(); });
+  const dateIndex = headers.findIndex(function (h) { return h === 'date' || h === 'purchase date'; });
+  const statusIndex = headers.indexOf('status');
+  const referenceIndex = headers.findIndex(function (h) { return ['purchase #', 'purchase id', 'purchase number'].includes(h); });
+  return values.slice(1).map(function (row, index) {
+    const quantity = Number(row[5]);
+    if (String(row[2] || '').trim() !== sku || !Number.isFinite(quantity) || quantity <= 0 ||
+        (statusIndex >= 0 && String(row[statusIndex] || '').toUpperCase() === 'VOIDED')) return null;
+    return { id: 'purchase:' + (index + 2), type: 'restock', date: dateIndex >= 0 ? historyDate_(row[dateIndex]) : '',
+      quantity: quantity, reason: 'Purchase', reference: referenceIndex >= 0 ? String(row[referenceIndex] || '') : '' };
+  }).filter(Boolean);
+}
+
+function productHistory_(config, sku) {
+  if (!sku) throw apiError_('Choose a product.', 400);
+  ensureColumn_(config, 'Sales Items', 'Unit');
+  ensureColumn_(config, 'Sales Items', 'Pricing Unit');
+  ensureColumn_(config, 'Sales Items', 'Measure Quantity');
+  const tables = getTables_(config, ['Inventory', 'Sales Items', 'Sales Invoices', 'Customers', 'Stock Adjustments']);
+  const product = tables.Inventory.rows.find(function (r) { return String(r.SKU).trim() === sku; });
+  if (!product) throw apiError_('Product not found.', 404);
+  const invoices = {};
+  tables['Sales Invoices'].rows.forEach(function (r) { invoices[String(r['Invoice #']).trim()] = r; });
+  const customers = {};
+  tables.Customers.rows.forEach(function (r) { customers[String(r['Customer ID']).trim()] = r; });
+  const events = [];
+  tables['Sales Items'].rows.forEach(function (r) {
+    const number = String(r['Invoice #'] || '').trim();
+    const invoice = invoices[number];
+    const quantity = Number(r.Quantity);
+    if (String(r.SKU || '').trim() !== sku || !number || !Number.isFinite(quantity) || quantity <= 0 ||
+        String(r.Status || '').toUpperCase() === 'VOIDED' ||
+        (invoice && String(invoice.Status || '').toUpperCase() === 'VOIDED')) return;
+    events.push({ id: 'sale:' + r._rowNumber, type: 'sale', date: historyDate_((invoice || {}).Date || r.Date),
+      quantity: -quantity, customer: String((invoice || {})['Customer Name'] ||
+        (customers[String((invoice || {})['Customer ID'] || '').trim()] || {})['Customer Name'] || ''),
+      invoiceNumber: invoice ? number : '', reference: number });
+  });
+  tables['Stock Adjustments'].rows.forEach(function (r) {
+    const quantity = Number(r['Quantity Added']);
+    if (String(r.SKU || '').trim() !== sku || !Number.isFinite(quantity) || quantity === 0) return;
+    events.push({ id: 'adjustment:' + r['Adjustment ID'], type: quantity > 0 ? 'restock' : 'adjustment',
+      date: historyDate_(r.Date), quantity: quantity, reason: String(r.Reason || ''),
+      reference: String(r['Adjustment ID'] || '') });
+  });
+  const returns = getTable_(config, 'Sales Returns');
+  returns.rows.forEach(function (r) {
+    const quantity = Number(r['Quantity Returned']);
+    if (String(r.SKU || '').trim() !== sku || !Number.isFinite(quantity) || quantity <= 0 || String(r.Status || '').toUpperCase() === 'VOIDED') return;
+    events.push({ id: 'return:' + r['Return ID'], type: 'return', date: historyDate_(r.Date),
+      quantity: quantity, customer: String(r['Customer Name'] || ''), invoiceNumber: String(r['Invoice #'] || ''),
+      reference: String(r['Invoice #'] || ''), reason: String(r.Reason || '') });
+  });
+  Array.prototype.push.apply(events, purchaseHistory_(config, sku));
+  const opening = Number(product['Opening Stock'] || 0);
+  if (opening > 0) events.push({ id: 'opening:' + sku, type: 'opening', date: historyDate_(product['Date Added']), quantity: opening });
+  const current = Number(product['Current Stock']);
+  const sum = events.reduce(function (total, e) { return total + e.quantity; }, 0);
+  // Sales have day-level dates. Only show end-of-day balances when the ledger reconciles.
+  const reconciled = Number.isFinite(current) && events.every(function (e) { return !!e.date; }) && Math.abs(sum - current) < 0.001;
+  events.sort(function (a, b) { return b.date.localeCompare(a.date) || b.id.localeCompare(a.id); });
+  if (reconciled) {
+    let balance = current;
+    for (let i = 0; i < events.length;) {
+      let end = i;
+      let change = 0;
+      while (end < events.length && events[end].date === events[i].date) { change += events[end].quantity; end++; }
+      for (let j = i; j < end; j++) events[j].dayEndStock = Math.round(balance * 1000) / 1000;
+      balance -= change;
+      i = end;
+    }
+  }
+  return events;
+}
+
+function ensureSalesReturnsSheet_(config) {
+  const spreadsheet = SpreadsheetApp.openById(config.spreadsheetId);
+  let sheet = spreadsheet.getSheetByName('Sales Returns');
+  if (!sheet) sheet = spreadsheet.insertSheet('Sales Returns');
+  const headers = APP.sheets['Sales Returns'];
+  if (sheet.getLastRow() === 0) {
+    sheet.getRange(1, 1, 1, headers.length).setValues([headers]).setFontWeight('bold');
+    sheet.setFrozenRows(1);
+  } else {
+    const existing = sheet.getRange(1, 1, 1, Math.max(1, sheet.getLastColumn())).getDisplayValues()[0];
+    headers.forEach(function (header) {
+      if (existing.indexOf(header) < 0) sheet.getRange(1, sheet.getLastColumn() + 1).setValue(header).setFontWeight('bold');
+    });
+  }
+  return sheet;
+}
+
+function partialReturn_(config, payload, userEmail) {
+  const invoiceNumber = String(payload.invoiceNumber || '').trim();
+  const lineNumber = Number(payload.lineId);
+  const quantity = Number(payload.quantity);
+  const measureQuantity = Number(payload.measureQuantity || 0);
+  const settlement = String(payload.settlement || '').trim().toUpperCase();
+  const refundMethod = String(payload.refundMethod || '').trim();
+  const reason = String(payload.reason || '').trim().slice(0, 500);
+  const requestId = String(payload.requestId || '').trim();
+  if (!invoiceNumber || !Number.isInteger(lineNumber) || lineNumber < 2) throw apiError_('Choose a bill item to return.', 400);
+  if (!Number.isFinite(quantity) || quantity <= 0 || !Number.isFinite(measureQuantity) || measureQuantity < 0) throw apiError_('Enter a valid return quantity.', 400);
+  if (settlement !== 'REFUND') throw apiError_('Choose the refund option.', 400);
+  if (!['Cash', 'UPI', 'Card', 'Wallet'].includes(refundMethod)) throw apiError_('Choose Cash, UPI, Card, or Wallet for the refund.', 400);
+  if (!requestId || requestId.length > 120) throw apiError_('The return request is invalid. Try again.', 400);
+
+  ensureSalesReturnsSheet_(config);
+  ensureColumn_(config, 'Sales Invoices', 'Status');
+  ensureColumn_(config, 'Sales Items', 'Status');
+  const tables = getTables_(config, ['Sales Invoices', 'Sales Items', 'Inventory', 'Sales Returns', 'Payments']);
+  const duplicate = tables['Sales Returns'].rows.find(function (row) { return String(row['Client Request ID'] || '') === requestId; });
+  if (duplicate) return { returnId: duplicate['Return ID'], amount: Number(duplicate['Return Amount'] || 0), creditIssued: Number(duplicate['Credit Issued'] || 0), duplicate: true };
+  const invoice = tables['Sales Invoices'].rows.find(function (row) {
+    return String(row['Invoice #'] || '').trim() === invoiceNumber && String(row.Status || '').toUpperCase() !== 'VOIDED';
+  });
+  if (!invoice) throw apiError_('This bill is no longer active.', 404);
+  const line = tables['Sales Items'].rows.find(function (row) { return row._rowNumber === lineNumber && String(row['Invoice #'] || '').trim() === invoiceNumber && String(row.Status || '').toUpperCase() !== 'VOIDED'; });
+  if (!line) throw apiError_('This bill item is no longer available for return.', 404);
+  const product = tables.Inventory.rows.find(function (row) { return String(row.SKU || '').trim() === String(line.SKU || '').trim(); }) || {};
+  const soldQuantity = Number(line.Quantity || 0);
+  const soldMeasure = Number(line['Measure Quantity'] || 0);
+  const unit = normalizedProductUnit_(line.Unit, product['Fractional Quantity']);
+  const pricingUnit = normalizedPricingUnit_(line['Pricing Unit'] || product['Pricing Unit']) || unit;
+  const measuredPricing = pricingUnit !== unit;
+  const existingReturns = tables['Sales Returns'].rows.filter(function (row) {
+    return Number(row['Sales Item Row']) === lineNumber && String(row.Status || '').toUpperCase() !== 'VOIDED';
+  });
+  const returnedQuantity = existingReturns.reduce(function (sum, row) { return sum + Number(row['Quantity Returned'] || 0); }, 0);
+  const returnedMeasure = existingReturns.reduce(function (sum, row) { return sum + Number(row['Measure Quantity Returned'] || 0); }, 0);
+  const previousReturnValue = existingReturns.reduce(function (sum, row) { return sum + Number(row['Return Amount'] || 0); }, 0);
+  const remainingQuantity = Math.max(0, soldQuantity - returnedQuantity);
+  const remainingMeasure = measuredPricing ? Math.max(0, soldMeasure - returnedMeasure) : remainingQuantity;
+  const fractional = fractionalQuantityEnabled_(product['Fractional Quantity']);
+  if (quantity > remainingQuantity + 0.0001 || (!fractional && Math.abs(quantity - Math.round(quantity)) > 0.0001)) {
+    throw apiError_('Return quantity cannot exceed the quantity still returnable.', 409);
+  }
+  if (measuredPricing) {
+    if (measureQuantity <= 0 || measureQuantity > remainingMeasure + 0.0001) throw apiError_('Enter the returned weight or length. It cannot exceed the remaining amount on the bill.', 409);
+  } else if (Math.abs(measureQuantity) > 0.0001) {
+    throw apiError_('This item does not need a separate weight or length.', 400);
+  }
+  const basisSold = measuredPricing ? soldMeasure : soldQuantity;
+  const basisReturning = measuredPricing ? measureQuantity : quantity;
+  const basisRemaining = Math.max(0, basisSold - (measuredPricing ? returnedMeasure : returnedQuantity));
+  const originalLineValue = Number(line['Line Total'] || 0);
+  const remainingLineValue = Math.max(0, originalLineValue - previousReturnValue);
+  const returnAmount = Math.min(remainingLineValue, Math.max(0, Math.round(remainingLineValue * basisReturning / Math.max(0.000001, basisRemaining))));
+  if (returnAmount <= 0) throw apiError_('The return value must be greater than zero.', 400);
+  const invoiceTotal = Math.max(0, Number(invoice['Invoice Total'] || 0));
+  const paymentsByInvoice = paymentsByInvoice_(tables.Payments);
+  const recordedPaid = Number(paymentsByInvoice[invoiceNumber] || 0);
+  const previousRefunds = tables['Sales Returns'].rows.filter(function (row) {
+    return String(row['Invoice #'] || '').trim() === invoiceNumber && String(row.Settlement || '').toUpperCase() === 'REFUND' && ['CASH', 'UPI', 'CARD'].includes(String(row['Refund Method'] || '').trim().toUpperCase()) && String(row.Status || '').toUpperCase() !== 'VOIDED';
+  }).reduce(function (sum, row) { return sum + Number(row['Return Amount'] || 0); }, 0);
+  const netPaid = Math.max(0, recordedPaid - previousRefunds);
+  if (refundMethod !== 'Wallet' && returnAmount > netPaid) throw apiError_('The bill has only ₹' + netPaid + ' paid and available to refund. Choose Wallet for the remainder.', 409);
+  const dueBeforeReturn = Math.max(0, invoiceTotal - netPaid);
+  const creditIssued = refundMethod === 'Wallet' ? Math.max(0, returnAmount - dueBeforeReturn) : 0;
+  const date = Utilities.formatDate(new Date(), APP.timeZone, 'yyyy-MM-dd HH:mm:ss');
+  const returnId = newId_('RET');
+  const record = {
+    'Return ID': returnId, Date: date, 'Invoice #': invoiceNumber, 'Sales Item Row': lineNumber,
+    'Customer ID': String(invoice['Customer ID'] || ''), 'Customer Name': String(invoice['Customer Name'] || ''),
+    'Customer Phone': String(invoice['Customer Phone'] || ''), SKU: String(line.SKU || ''),
+    'Product Name': String(line['Product Name'] || product['Product Name'] || ''), 'Quantity Returned': quantity,
+    Unit: unit, 'Measure Quantity Returned': measuredPricing ? measureQuantity : 0, 'Pricing Unit': pricingUnit,
+    'Unit Price': Number(line['Unit Price'] || 0), 'Return Amount': returnAmount, Settlement: settlement,
+    'Refund Method': refundMethod, 'Credit Issued': creditIssued,
+    Reason: reason, 'Processed By': userEmail, Status: 'ACTIVE', 'Client Request ID': requestId,
+  };
+  const rowPlan = { title: 'Sales Returns', table: tables['Sales Returns'], rowNumber: nextFreeRow_(tables['Sales Returns']), record: record };
+  const invoiceTotalColumn = tables['Sales Invoices'].headers.indexOf('Invoice Total');
+  const skuColumn = tables.Inventory.headers.indexOf('SKU');
+  const inventoryRow = tables.Inventory.rows.find(function (row) { return String(row.SKU || '').trim() === String(line.SKU || '').trim(); });
+  if (invoiceTotalColumn < 0 || skuColumn < 0 || !inventoryRow) throw apiError_('The return could not update bill and stock totals.', 500);
+  const invoiceRowNumber = invoice._rowNumber;
+  const inventoryRowNumber = inventoryRow._rowNumber;
+  const retAmountColumn = columnLetter_(tables['Sales Returns'].headers.indexOf('Return Amount') + 1);
+  const retInvoiceColumn = columnLetter_(tables['Sales Returns'].headers.indexOf('Invoice #') + 1);
+  const retStatusColumn = columnLetter_(tables['Sales Returns'].headers.indexOf('Status') + 1);
+  const invoiceFormula = '=IF(A' + invoiceRowNumber + '="","",SUMIFS(\'Sales Items\'!$I$2:$I$1000,\'Sales Items\'!$A$2:$A$1000,A' + invoiceRowNumber + ',\'Sales Items\'!$L$2:$L$1000,"<>VOIDED")+IFERROR(L' + invoiceRowNumber + ',0)-SUMIFS(\'Sales Returns\'!$' + retAmountColumn + '$2:$' + retAmountColumn + '$1000,\'Sales Returns\'!$' + retInvoiceColumn + '$2:$' + retInvoiceColumn + '$1000,A' + invoiceRowNumber + ',\'Sales Returns\'!$' + retStatusColumn + '$2:$' + retStatusColumn + '$1000,"<>VOIDED"))';
+  const soldColumn = tables.Inventory.headers.indexOf('Sold Qty');
+  const retSkuColumn = columnLetter_(tables['Sales Returns'].headers.indexOf('SKU') + 1);
+  const retQtyColumn = columnLetter_(tables['Sales Returns'].headers.indexOf('Quantity Returned') + 1);
+  const soldFormula = '=IF(A' + inventoryRowNumber + '="","",SUMIFS(\'Sales Items\'!$F$2:$F$1000,\'Sales Items\'!$C$2:$C$1000,A' + inventoryRowNumber + ',\'Sales Items\'!$L$2:$L$1000,"<>VOIDED")-SUMIFS(\'Sales Returns\'!$' + retQtyColumn + '$2:$' + retQtyColumn + '$1000,\'Sales Returns\'!$' + retSkuColumn + '$2:$' + retSkuColumn + '$1000,A' + inventoryRowNumber + ',\'Sales Returns\'!$' + retStatusColumn + '$2:$' + retStatusColumn + '$1000,"<>VOIDED"))';
+  writeRecords_(config, [rowPlan], ['Sales Returns']);
+  // Write the two formulas as formulas, not literal text values.
+  Sheets.Spreadsheets.batchUpdate({ requests: [
+    { updateCells: { range: { sheetId: tables['Sales Invoices'].sheetId, startRowIndex: invoiceRowNumber - 1, endRowIndex: invoiceRowNumber, startColumnIndex: invoiceTotalColumn, endColumnIndex: invoiceTotalColumn + 1 }, rows: [{ values: [{ userEnteredValue: { formulaValue: invoiceFormula } }] }], fields: 'userEnteredValue' } },
+    { updateCells: { range: { sheetId: tables.Inventory.sheetId, startRowIndex: inventoryRowNumber - 1, endRowIndex: inventoryRowNumber, startColumnIndex: soldColumn, endColumnIndex: soldColumn + 1 }, rows: [{ values: [{ userEnteredValue: { formulaValue: soldFormula } }] }], fields: 'userEnteredValue' } },
+  ] }, config.spreadsheetId);
+  SpreadsheetApp.flush();
+  return { returnId: returnId, amount: returnAmount, creditIssued: creditIssued, invoiceNumber: invoiceNumber, sku: String(line.SKU || '') };
+}
+
 function setTableCell_(table, rowNumber, header, value) {
   const column = table.headers.indexOf(header);
   if (column < 0) throw apiError_('Shop is missing the ' + header + ' column.', 500);
@@ -815,7 +1041,7 @@ function createOrderRequest_(config, payload, userEmail) {
   return { requestNumber: requestNumber, status: 'Pending' };
 }
 
-function listBills_(config, phone) {
+function listBills_(config, phone, requestedNumber) {
   const digits = normalizedPhone_(phone);
   if (phone.trim() && digits.length < 8) throw apiError_('Enter a valid phone number to search bills.', 400);
   const invoices = getTable_(config, 'Sales Invoices');
@@ -828,6 +1054,28 @@ function listBills_(config, phone) {
   const salesItems = getTable_(config, 'Sales Items');
   const payments = readPaymentsTable_(config);
   const inventory = getTable_(config, 'Inventory');
+  const returns = getTable_(config, 'Sales Returns');
+  const returnsByLine = {};
+  const returnAmountByInvoice = {};
+  const cashRefundByInvoice = {};
+  const creditIssuedByInvoice = {};
+  returns.rows.forEach(function (r) {
+    if (String(r.Status || '').toUpperCase() === 'VOIDED') return;
+    const invoiceNumber = String(r['Invoice #'] || '').trim();
+    const lineNumber = String(r['Sales Item Row'] || '').trim();
+    const quantity = Number(r['Quantity Returned'] || 0);
+    const measure = Number(r['Measure Quantity Returned'] || 0);
+    const amount = Number(r['Return Amount'] || 0);
+    if (lineNumber) {
+      if (!returnsByLine[lineNumber]) returnsByLine[lineNumber] = { quantity: 0, measure: 0, amount: 0 };
+      returnsByLine[lineNumber].quantity += quantity;
+      returnsByLine[lineNumber].measure += measure;
+      returnsByLine[lineNumber].amount += amount;
+    }
+    returnAmountByInvoice[invoiceNumber] = (returnAmountByInvoice[invoiceNumber] || 0) + amount;
+    if (String(r.Settlement || '').toUpperCase() === 'REFUND' && ['CASH', 'UPI', 'CARD'].includes(String(r['Refund Method'] || '').trim().toUpperCase())) cashRefundByInvoice[invoiceNumber] = (cashRefundByInvoice[invoiceNumber] || 0) + amount;
+    creditIssuedByInvoice[invoiceNumber] = (creditIssuedByInvoice[invoiceNumber] || 0) + Number(r['Credit Issued'] || 0);
+  });
   const inventoryBySku = {};
   inventory.rows.forEach(function (row) { inventoryBySku[String(row.SKU || '')] = row; });
   const paidByInvoice = paymentsByInvoice_(payments);
@@ -843,6 +1091,7 @@ function listBills_(config, phone) {
       itemsByInvoice[invoiceNumber] = (itemsByInvoice[invoiceNumber] || 0) + 1;
       if (!invoiceLinesByInvoice[invoiceNumber]) invoiceLinesByInvoice[invoiceNumber] = [];
       invoiceLinesByInvoice[invoiceNumber].push({
+        lineId: row._rowNumber,
         sku: sku,
         name: String(row['Product Name'] || ''),
         category: String(row.Category || ''),
@@ -854,6 +1103,9 @@ function listBills_(config, phone) {
         unitPrice: Number(row['Unit Price'] || 0),
         discount: Number(row.Discount || 0),
         lineTotal: Number(row['Line Total'] || 0),
+        returnedQuantity: (returnsByLine[String(row._rowNumber)] || {}).quantity || 0,
+        returnedMeasureQuantity: (returnsByLine[String(row._rowNumber)] || {}).measure || 0,
+        returnedAmount: (returnsByLine[String(row._rowNumber)] || {}).amount || 0,
         voided: String(row.Status || '').toUpperCase() === 'VOIDED',
       });
     }
@@ -864,8 +1116,10 @@ function listBills_(config, phone) {
       const customerPhone = normalizedPhone_(row['Customer Phone']);
       const total = Number(row['Invoice Total']);
       const paymentMode = String(row['Payment Mode'] || '').trim();
-      return invoiceNumber && customerPhone.length >= 8 && Number.isFinite(total) && total > 0 &&
+      if (requestedNumber) return invoiceNumber === requestedNumber;
+      return invoiceNumber && customerPhone.length >= 8 && Number.isFinite(total) && total >= 0 &&
         (itemsByInvoice[invoiceNumber] || 0) > 0 && ['Cash', 'UPI', 'Card', 'Credit', 'Split'].includes(paymentMode) &&
+        (!requestedNumber || invoiceNumber === requestedNumber) &&
         (!digits || customerPhone === digits);
     })
     .sort(function (a, b) { return b._rowNumber - a._rowNumber; })
@@ -873,9 +1127,9 @@ function listBills_(config, phone) {
     .map(function (row) {
       const customer = customerById[String(row['Customer ID'])] || {};
       const invoiceNumber = String(row['Invoice #'] || '');
-      const total = Number(row['Invoice Total'] || 0);
+      const total = Math.max(0, Number(row['Invoice Total'] || 0));
       const voided = String(row.Status || '').toUpperCase() === 'VOIDED';
-      const paid = voided ? 0 : paidAmountForInvoice_(payments, paidByInvoice, invoiceNumber, row, total);
+      const paid = voided ? 0 : Math.max(0, paidAmountForInvoice_(payments, paidByInvoice, invoiceNumber, row, Number(row['Invoice Total'] || 0)) - (cashRefundByInvoice[invoiceNumber] || 0));
       const dateValue = row.Date;
       const date = typeof dateValue === 'number'
         ? Utilities.formatDate(new Date(Date.UTC(1899, 11, 30) + dateValue * 86400000), APP.timeZone, 'yyyy-MM-dd')
@@ -889,6 +1143,8 @@ function listBills_(config, phone) {
         subtotal: (invoiceLinesByInvoice[invoiceNumber] || []).filter(function (line) { return !line.voided; }).reduce(function (sum, line) { return sum + line.lineTotal + line.discount; }, 0),
         discount: (invoiceLinesByInvoice[invoiceNumber] || []).filter(function (line) { return !line.voided; }).reduce(function (sum, line) { return sum + line.discount; }, 0),
         miscellaneousExtra: Number(row['Miscellaneous Extra'] || 0),
+        returnedAmount: returnAmountByInvoice[invoiceNumber] || 0,
+        storeCreditIssued: creditIssuedByInvoice[invoiceNumber] || 0,
         paymentMode: String(row['Payment Mode'] || ''),
         paymentBreakdown: (payments ? payments.rows : []).filter(function (payment) { return String(payment['Invoice #'] || '').trim() === invoiceNumber && !isVoidedPayment_(payment); }).reduce(function (map, payment) {
           const method = String(payment['Payment Method'] || '').trim();
@@ -1061,20 +1317,24 @@ function customerFinance_(config, phone) {
   if (digits.length < 8) throw apiError_('Enter a valid customer phone number.', 400);
   const invoices = getTable_(config, 'Sales Invoices').rows.filter(function (row) {
     const total = Number(row['Invoice Total']);
-    return normalizedPhone_(row['Customer Phone']) === digits && String(row.Status || '').toUpperCase() !== 'VOIDED' && String(row['Invoice #'] || '').trim() && Number.isFinite(total) && total > 0;
+    return normalizedPhone_(row['Customer Phone']) === digits && String(row.Status || '').toUpperCase() !== 'VOIDED' && String(row['Invoice #'] || '').trim() && Number.isFinite(total) && total >= 0;
   });
   const payments = readPaymentsTable_(config);
+  const returns = getTable_(config, 'Sales Returns');
   const paidByInvoice = paymentsByInvoice_(payments);
   const advanceBalance = (payments ? payments.rows : []).reduce(function (sum, row) {
     return !isVoidedPayment_(row) && normalizedPhone_(row['Customer Phone']) === digits &&
       !String(row['Invoice #'] || '').trim() && Number(row.Amount) > 0 ? sum + Number(row.Amount) : sum;
-  }, 0);
+  }, 0) + returns.rows.filter(function (row) {
+    return normalizedPhone_(row['Customer Phone']) === digits && String(row.Status || '').toUpperCase() !== 'VOIDED';
+  }).reduce(function (sum, row) { return sum + Number(row['Credit Issued'] || 0); }, 0);
   let totalPurchases = 0;
   let totalPaid = 0;
   invoices.forEach(function (row) {
     const number = String(row['Invoice #']);
     const total = Number(row['Invoice Total']);
-    const paid = paidAmountForInvoice_(payments, paidByInvoice, number, row, total);
+    const refunded = returns.rows.filter(function (returnRow) { return String(returnRow['Invoice #'] || '').trim() === number && String(returnRow.Settlement || '').toUpperCase() === 'REFUND' && ['CASH', 'UPI', 'CARD'].includes(String(returnRow['Refund Method'] || '').trim().toUpperCase()) && String(returnRow.Status || '').toUpperCase() !== 'VOIDED'; }).reduce(function (sum, returnRow) { return sum + Number(returnRow['Return Amount'] || 0); }, 0);
+    const paid = Math.max(0, paidAmountForInvoice_(payments, paidByInvoice, number, row, total) - refunded);
     totalPurchases += total;
     totalPaid += Math.min(total, paid);
   });
@@ -1181,6 +1441,8 @@ function receivePayment_(config, payload, userEmail) {
   const total = Number(invoice['Invoice Total']);
   if (!Number.isFinite(total) || total <= 0) throw apiError_('This bill does not have a valid total.', 400);
   const payments = ensurePaymentsTable_(config);
+  const invoiceReturns = getTable_(config, 'Sales Returns').rows.filter(function (row) { return String(row['Invoice #'] || '').trim() === invoiceNumber && String(row.Status || '').toUpperCase() !== 'VOIDED'; });
+  const cashRefunds = invoiceReturns.filter(function (row) { return String(row.Settlement || '').toUpperCase() === 'REFUND' && ['CASH', 'UPI', 'CARD'].includes(String(row['Refund Method'] || '').trim().toUpperCase()); }).reduce(function (sum, row) { return sum + Number(row['Return Amount'] || 0); }, 0);
   const previousRows = payments.rows.filter(function (row) { return String(row['Client Request ID'] || '') === requestId; });
   if (previousRows.length) {
     if (previousRows.every(isVoidedPayment_)) throw apiError_('This payment was cancelled by the administrator. Record a new payment if the customer has paid again.', 409);
@@ -1188,8 +1450,8 @@ function receivePayment_(config, payload, userEmail) {
     if (String(existing['Invoice #'] || '').trim() !== invoiceNumber || normalizedPhone_(existing['Customer Phone']) !== digits) {
       throw apiError_('This payment reference was already used for a different bill.', 409);
     }
-    const recordedAmount = payments.rows.filter(function (row) { return !isVoidedPayment_(row) && String(row['Invoice #'] || '').trim() === invoiceNumber; })
-      .reduce(function (sum, row) { return sum + Number(row.Amount || 0); }, 0);
+    const recordedAmount = Math.max(0, payments.rows.filter(function (row) { return !isVoidedPayment_(row) && String(row['Invoice #'] || '').trim() === invoiceNumber; })
+      .reduce(function (sum, row) { return sum + Number(row.Amount || 0); }, 0) - cashRefunds);
     return {
       payment: {
         id: existing['Payment ID'], receiptNumber: existing['Receipt #'], date: existing.Date,
@@ -1200,7 +1462,7 @@ function receivePayment_(config, payload, userEmail) {
     };
   }
   const invoicePaymentRows = payments.rows.filter(function (row) { return !isVoidedPayment_(row) && String(row['Invoice #'] || '').trim() === invoiceNumber; });
-  const recordedAmount = invoicePaymentRows.reduce(function (sum, row) { return sum + Number(row.Amount || 0); }, 0);
+  const recordedAmount = Math.max(0, invoicePaymentRows.reduce(function (sum, row) { return sum + Number(row.Amount || 0); }, 0) - cashRefunds);
   const hasPaymentRows = payments.rows.some(function (row) { return String(row['Invoice #'] || '').trim() === invoiceNumber; });
   const alreadyPaid = hasPaymentRows ? recordedAmount
     : (String(invoice['Payment Mode'] || '').trim() === 'Credit' ? 0 : total);
@@ -1228,6 +1490,7 @@ function receivePayment_(config, payload, userEmail) {
 
 function ensurePaymentsTable_(config) {
   ensurePaymentsSheet_(config);
+  ensureSalesReturnsSheet_(config);
   return getTable_(config, 'Payments');
 }
 
@@ -1461,6 +1724,7 @@ function createInvoice_(config, payload, userEmail, editingInvoiceNumber) {
   }
 
   ensurePaymentsSheet_(config);
+  ensureSalesReturnsSheet_(config);
   // These are line-level fields; make sure the live Shop schema is ready before
   // reading headers or reserving rows for a measured-price sale.
   ensureColumns_(config, 'Sales Items', ['Status', 'Unit', 'Pricing Unit', 'Measure Quantity']);
@@ -1475,6 +1739,9 @@ function createInvoice_(config, payload, userEmail, editingInvoiceNumber) {
     ? invoices.rows.find(function (row) { return String(row['Invoice #'] || '').trim() === editingInvoiceNumber && String(row.Status || '').toUpperCase() !== 'VOIDED'; })
     : null;
   if (editingInvoiceNumber && !existingInvoice) throw apiError_('That saved bill is no longer active. Sync the bills and try again.', 404);
+  if (editingInvoiceNumber && getTable_(config, 'Sales Returns').rows.some(function (row) {
+    return String(row['Invoice #'] || '').trim() === editingInvoiceNumber && String(row.Status || '').toUpperCase() !== 'VOIDED';
+  })) throw apiError_('This bill has a recorded return and can no longer be edited.', 409);
   if (existingInvoice && !isCancellationWithinDays_(existingInvoice.Date, new Date(), 7)) throw apiError_('Bills can only be edited within 7 days of their date.', 409);
   const oldActiveItems = editingInvoiceNumber ? salesItems.rows.filter(function (row) { return String(row['Invoice #'] || '').trim() === editingInvoiceNumber && String(row.Status || '').toUpperCase() !== 'VOIDED'; }) : [];
   const oldActivePayments = editingInvoiceNumber ? paymentTable.rows.filter(function (row) { return String(row['Invoice #'] || '').trim() === editingInvoiceNumber && !isVoidedPayment_(row); }) : [];
@@ -1683,7 +1950,9 @@ function getTables_(config, requestedTitles) {
   titles.forEach(function (title) {
     if (!APP.sheets[title]) throw apiError_('Unsupported sheet tab: ' + title, 500);
     if (title === 'Stock Adjustments') ensureStockAdjustmentsSheet_(config);
+    if (title === 'Sales Returns') ensureSalesReturnsSheet_(config);
     if (title === 'Inventory') {
+      ensureSalesReturnsSheet_(config);
       ensureStockAdjustmentsSheet_(config);
       ensureColumns_(config, title, ['Availability', 'Fractional Quantity', 'Unit', 'Pricing Unit', 'Size / Variant', 'Date Added']);
     }
@@ -1801,7 +2070,7 @@ function updateCellsRequest_(table, rowNumber, startColumnIndex, endColumnIndex,
 function formulasForRow_(title, row, headers) {
   if (title === 'Inventory') return {
     'Purchased Qty': '=IF(A' + row + '="","",SUMIFS(\'Purchase Items\'!$F$2:$F$1000,\'Purchase Items\'!$C$2:$C$1000,A' + row + '))',
-    'Sold Qty': '=IF(A' + row + '="","",SUMIFS(\'Sales Items\'!$F$2:$F$1000,\'Sales Items\'!$C$2:$C$1000,A' + row + ',\'Sales Items\'!$L$2:$L$1000,"<>VOIDED"))',
+    'Sold Qty': '=IF(A' + row + '="","",SUMIFS(\'Sales Items\'!$F$2:$F$1000,\'Sales Items\'!$C$2:$C$1000,A' + row + ',\'Sales Items\'!$L$2:$L$1000,"<>VOIDED")-SUMIFS(\'Sales Returns\'!$J$2:$J$1000,\'Sales Returns\'!$H$2:$H$1000,A' + row + ',\'Sales Returns\'!$U$2:$U$1000,"<>VOIDED"))',
     'Current Stock': '=IF(A' + row + '="","",G' + row + '+I' + row + '-J' + row + '+SUMIFS(\'Stock Adjustments\'!$D$2:$D$1000,\'Stock Adjustments\'!$C$2:$C$1000,A' + row + '))',
     'Stock Value': '=IF(A' + row + '="","",IF(S' + row + '<>"","",K' + row + '*E' + row + '))',
     'Stock Status': '=IF(A' + row + '="","",IF(K' + row + '<=0,"Out of Stock",IF(K' + row + '<=H' + row + ',"Low Stock","OK")))',
@@ -1818,7 +2087,7 @@ function formulasForRow_(title, row, headers) {
     return {
     'Customer Name': '=IF(C' + row + '="","",IFERROR(VLOOKUP(C' + row + ',Customers!$A$2:$I$1000,2,FALSE),""))',
     Items: '=IF(A' + row + '="","",COUNTIFS(\'Sales Items\'!$A$2:$A$1000,A' + row + ',\'Sales Items\'!$L$2:$L$1000,"<>VOIDED"))',
-    'Invoice Total': '=IF(A' + row + '="","",SUMIFS(\'Sales Items\'!$I$2:$I$1000,\'Sales Items\'!$A$2:$A$1000,A' + row + ',\'Sales Items\'!$L$2:$L$1000,"<>VOIDED")' + miscellaneousExtraFormula + ')',
+    'Invoice Total': '=IF(A' + row + '="","",SUMIFS(\'Sales Items\'!$I$2:$I$1000,\'Sales Items\'!$A$2:$A$1000,A' + row + ',\'Sales Items\'!$L$2:$L$1000,"<>VOIDED")' + miscellaneousExtraFormula + '-SUMIFS(\'Sales Returns\'!$O$2:$O$1000,\'Sales Returns\'!$C$2:$C$1000,A' + row + ',\'Sales Returns\'!$U$2:$U$1000,"<>VOIDED"))',
     'Gross Profit': '=IF(A' + row + '="","",SUMIFS(\'Sales Items\'!$K$2:$K$1000,\'Sales Items\'!$A$2:$A$1000,A' + row + ',\'Sales Items\'!$L$2:$L$1000,"<>VOIDED"))',
     };
   }
