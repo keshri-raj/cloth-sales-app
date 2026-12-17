@@ -800,6 +800,34 @@ internal fun SalesApp(operationScope: CoroutineScope) {
         customerSearching = false
     }
 
+    LaunchedEffect(idToken, api.isConfigured) {
+        val token = idToken ?: return@LaunchedEffect
+        if (!api.isConfigured) return@LaunchedEffect
+        val requestedAt = System.currentTimeMillis()
+        val startedAt = android.os.SystemClock.elapsedRealtime()
+        runCatchingCancellable { withContext(Dispatchers.IO) { api.customerWallets(token) } }
+            .onSuccess { balances ->
+                WalletBalanceCache.seed(context, balances, requestedAt)
+                Log.i("WalletTiming", "bulk updated count=${balances.size} elapsedMs=${android.os.SystemClock.elapsedRealtime() - startedAt}")
+                if (screen == Screen.Bill && customerExists == true && billWalletBalance == null) {
+                    val phone = CustomerCache.normalizePhone(customerPhone)
+                    WalletBalanceCache.load(context, phone)?.let { cached ->
+                        billWalletBalance = cached.amount
+                        billWalletBalancePhone = phone
+                        billWalletBalanceLoading = false
+                    }
+                }
+            }
+            .onFailure { error ->
+                val reason = when {
+                    error is org.json.JSONException -> "unexpected_response"
+                    error is java.io.IOException -> "network"
+                    else -> "backend_rejected"
+                }
+                Log.i("WalletTiming", "bulk failed reason=$reason elapsedMs=${android.os.SystemClock.elapsedRealtime() - startedAt}")
+            }
+    }
+
     LaunchedEffect(screen, customerPhone, customerExists, idToken, api.isConfigured) {
         billWalletBalance = null
         billWalletBalancePhone = ""
@@ -808,8 +836,7 @@ internal fun SalesApp(operationScope: CoroutineScope) {
         if (screen != Screen.Bill || customerExists != true || digits.length < 8) return@LaunchedEffect
         val startedAt = android.os.SystemClock.elapsedRealtime()
 
-        // The customer is selected before the payment step, so show the last known
-        // balance immediately and refresh only when the cached value is stale.
+        // Show the last known balance while validating it for this bill.
         val cachedBalance = WalletBalanceCache.load(context, digits)
         val cacheFresh = cachedBalance?.isFresh() == true
         if (cachedBalance != null) {
@@ -819,12 +846,12 @@ internal fun SalesApp(operationScope: CoroutineScope) {
         val cacheElapsed = android.os.SystemClock.elapsedRealtime() - startedAt
         Log.i("WalletTiming", "cache=${if (cacheFresh) "fresh" else if (cachedBalance != null) "stale" else "miss"} elapsedMs=$cacheElapsed")
         val token = idToken
-        if (token == null || !api.isConfigured || cacheFresh) return@LaunchedEffect
+        if (token == null || !api.isConfigured) return@LaunchedEffect
         billWalletBalanceLoading = cachedBalance == null
         val requestStartedAt = android.os.SystemClock.elapsedRealtime()
-        runCatchingCancellable { withContext(Dispatchers.IO) { api.customerFinance(token, customerPhone) } }
-            .onSuccess { finance ->
-                val balance = finance.advanceBalance.coerceAtLeast(0)
+        runCatchingCancellable { withContext(Dispatchers.IO) { api.customerWallet(token, digits) } }
+            .onSuccess { serverBalance ->
+                val balance = serverBalance.coerceAtLeast(0)
                 WalletBalanceCache.save(context, digits, balance)
                 billWalletBalance = balance
                 billWalletBalancePhone = digits

@@ -36,8 +36,20 @@ object WalletBalanceCache {
         val key = key(normalizedPhone) ?: return
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
             .remove("$key.amount")
-            .remove("$key.savedAt")
+            .putLong("$key.savedAt", System.currentTimeMillis())
             .apply()
+    }
+
+    fun seed(context: Context, balances: Map<String, Int>, requestedAt: Long) {
+        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val editor = prefs.edit()
+        balances.forEach { (phone, amount) ->
+            val key = key(CustomerCache.normalizePhone(phone)) ?: return@forEach
+            if (prefs.getLong("$key.savedAt", 0L) >= requestedAt) return@forEach
+            editor.putInt("$key.amount", amount.coerceAtLeast(0))
+            editor.putLong("$key.savedAt", requestedAt)
+        }
+        editor.apply()
     }
 
     private fun key(normalizedPhone: String): String? {

@@ -131,6 +131,14 @@ function dispatchApi_(request) {
       case 'customerFinance':
         result = customerFinance_(config, String(payload.phone || ''));
         break;
+      case 'customerWallet':
+        const walletPhone = normalizedPhone_(payload.phone);
+        if (walletPhone.length < 8) throw apiError_('Enter a valid customer phone number.', 400);
+        result = { balance: customerWalletBalance_(readPaymentsTable_(config), getTable_(config, 'Sales Returns'), walletPhone) };
+        break;
+      case 'listCustomerWallets':
+        result = { balances: listCustomerWallets_(config) };
+        break;
       case 'listPayments':
         result = { payments: listPayments_(config) };
         break;
@@ -1384,6 +1392,27 @@ function customerFinance_(config, phone) {
     },
     payments: recentPayments,
   };
+}
+
+function listCustomerWallets_(config) {
+  function groupByPhone(table) {
+    const groups = {};
+    (table ? table.rows : []).forEach(function (row) {
+      const phone = normalizedPhone_(row['Customer Phone']);
+      if (phone.length < 8) return;
+      if (!groups[phone]) groups[phone] = { rows: [] };
+      groups[phone].rows.push(row);
+    });
+    return groups;
+  }
+  const payments = groupByPhone(readPaymentsTable_(config));
+  const returns = groupByPhone(getTable_(config, 'Sales Returns'));
+  const balances = {};
+  listCustomers_(config).forEach(function (customer) {
+    const phone = normalizedPhone_(customer.phone);
+    if (phone.length >= 8) balances[phone] = customerWalletBalance_(payments[phone], returns[phone], phone);
+  });
+  return balances;
 }
 
 function customerWalletBalance_(payments, returns, normalizedPhone) {

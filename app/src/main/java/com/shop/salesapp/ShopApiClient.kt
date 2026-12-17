@@ -259,6 +259,14 @@ class ShopApiClient(baseUrl: String) {
         }
     }
 
+    fun customerWallet(idToken: String, phone: String): Int =
+        request("customerWallet", idToken, JSONObject().put("phone", phone)).getInt("balance")
+
+    fun customerWallets(idToken: String): Map<String, Int> {
+        val balances = request("listCustomerWallets", idToken, JSONObject()).getJSONObject("balances")
+        return balances.keys().asSequence().associateWith { balances.getInt(it) }
+    }
+
     fun customerFinance(idToken: String, phone: String): CustomerFinance {
         val response = request("customerFinance", idToken, JSONObject().put("phone", phone))
         val summary = response.optJSONObject("summary") ?: JSONObject()
