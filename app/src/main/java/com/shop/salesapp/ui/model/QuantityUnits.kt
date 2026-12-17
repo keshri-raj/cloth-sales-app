@@ -1,7 +1,7 @@
 package com.shop.salesapp.ui.model
 
-import com.shop.salesapp.InvoiceLine
-import com.shop.salesapp.Product
+import com.shop.salesapp.data.remote.InvoiceLine
+import com.shop.salesapp.data.remote.Product
 
 fun normalizedUnit(unit: String, fractionalQuantity: Boolean = false): String = when (unit.trim().uppercase()) {
     "KG", "KGS", "KILOGRAM", "KILOGRAMS" -> "KG"

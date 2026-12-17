@@ -1,6 +1,6 @@
 package com.shop.salesapp.ui.model
 
-import com.shop.salesapp.Product
+import com.shop.salesapp.data.remote.Product
 
 val previewProducts = listOf(
     Product("SKU-001", "Wireless Bluetooth Earbuds", "Electronics", 1999, 37.0),

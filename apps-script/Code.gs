@@ -195,8 +195,6 @@ function config_(allowMissingFolder) {
     invoiceFolderId: String(properties.getProperty('INVOICE_FOLDER_ID') || '').trim(),
     authorizedEmails: new Set(String(properties.getProperty('AUTHORIZED_EMAILS') || '')
       .split(',').map(function (email) { return email.trim().toLowerCase(); }).filter(Boolean)),
-    adminEmails: new Set(String(properties.getProperty('ADMIN_EMAILS') || 'keshrirajcp@gmail.com')
-      .split(',').map(function (email) { return email.trim().toLowerCase(); }).filter(Boolean)),
   };
   if (!config.spreadsheetId || !config.oauthClientId || config.authorizedEmails.size === 0 || (!allowMissingFolder && !config.invoiceFolderId)) {
     throw apiError_('Sales App is not fully configured. Ask the manager to finish setup.', 503);
@@ -225,7 +223,7 @@ function authenticate_(idToken, config) {
   }
   if (claims.email_verified !== 'true' && claims.email_verified !== true) throw apiError_('Use a verified Google account.', 403);
   if (!email || !config.authorizedEmails.has(email)) throw apiError_('This Google account is not allowed to use Sales App.', 403);
-  return { email: email, role: config.adminEmails.has(email) ? 'ADMIN' : 'SALESPERSON' };
+  return { email: email, role: 'ADMIN' };
 }
 
 function requireAdmin_(user) {

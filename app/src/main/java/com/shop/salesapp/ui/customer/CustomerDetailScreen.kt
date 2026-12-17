@@ -52,11 +52,11 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.shop.salesapp.CustomerFinance
-import com.shop.salesapp.CustomerOrderRequest
-import com.shop.salesapp.PaymentReceipt
-import com.shop.salesapp.ShopCustomer
-import com.shop.salesapp.ShopInvoice
+import com.shop.salesapp.data.remote.CustomerFinance
+import com.shop.salesapp.data.remote.CustomerOrderRequest
+import com.shop.salesapp.data.remote.PaymentReceipt
+import com.shop.salesapp.data.remote.ShopCustomer
+import com.shop.salesapp.data.remote.ShopInvoice
 import com.shop.salesapp.ui.bill.WhatsAppShareIconButton
 import com.shop.salesapp.ui.common.ScreenHeader
 import com.shop.salesapp.ui.model.CustomerHistoryItem

@@ -59,9 +59,9 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.shop.salesapp.DeletionRequest
-import com.shop.salesapp.Product
-import com.shop.salesapp.createQrBitmap
+import com.shop.salesapp.data.remote.DeletionRequest
+import com.shop.salesapp.data.remote.Product
+import com.shop.salesapp.qr.createQrBitmap
 import com.shop.salesapp.ui.common.AdminDeletionRequestsSection
 import com.shop.salesapp.ui.common.BillClothThumbnail
 import com.shop.salesapp.ui.common.ScreenHeader

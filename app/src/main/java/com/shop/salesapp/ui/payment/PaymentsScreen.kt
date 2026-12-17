@@ -50,11 +50,11 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.shop.salesapp.CustomerCache
-import com.shop.salesapp.DeletionRequest
-import com.shop.salesapp.PaymentReceipt
-import com.shop.salesapp.ShopCustomer
-import com.shop.salesapp.ShopInvoice
+import com.shop.salesapp.data.local.CustomerCache
+import com.shop.salesapp.data.remote.DeletionRequest
+import com.shop.salesapp.data.remote.PaymentReceipt
+import com.shop.salesapp.data.remote.ShopCustomer
+import com.shop.salesapp.data.remote.ShopInvoice
 import com.shop.salesapp.ui.common.AdminDeletionRequestsSection
 import com.shop.salesapp.ui.theme.Ink
 import com.shop.salesapp.ui.theme.Muted

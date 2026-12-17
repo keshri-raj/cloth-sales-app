@@ -31,7 +31,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.shop.salesapp.CustomerCache
+import com.shop.salesapp.data.local.CustomerCache
 import com.shop.salesapp.ui.common.ScreenHeader
 import com.shop.salesapp.ui.theme.Muted
 import com.shop.salesapp.ui.theme.Ink

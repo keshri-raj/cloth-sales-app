@@ -1,5 +1,6 @@
 package com.shop.salesapp.ui.theme
 
+import com.shop.salesapp.data.remote.Product
 import androidx.compose.runtime.Composable
 
 @Composable

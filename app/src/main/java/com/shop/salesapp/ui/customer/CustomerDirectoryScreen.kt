@@ -31,8 +31,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.shop.salesapp.CustomerCache
-import com.shop.salesapp.ShopCustomer
+import com.shop.salesapp.data.local.CustomerCache
+import com.shop.salesapp.data.remote.ShopCustomer
 import com.shop.salesapp.ui.home.ActionCard
 import com.shop.salesapp.ui.theme.Ink
 import com.shop.salesapp.ui.theme.ClothActionBlue

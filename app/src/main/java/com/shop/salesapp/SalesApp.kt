@@ -1,5 +1,42 @@
 package com.shop.salesapp
 
+import com.shop.salesapp.data.local.BillFormDraft
+import com.shop.salesapp.data.local.BillFormDraftCache
+import com.shop.salesapp.data.local.CustomerHistoryCache
+import com.shop.salesapp.data.local.LocalPaymentLog
+import com.shop.salesapp.data.local.NewClothFormDraft
+import com.shop.salesapp.data.local.NewClothFormDraftCache
+import com.shop.salesapp.data.local.OrderFormDraft
+import com.shop.salesapp.data.local.OrderFormDraftCache
+import com.shop.salesapp.data.local.ProductCache
+import com.shop.salesapp.data.local.ProductImageCache
+import com.shop.salesapp.data.local.QrLabelStatusStore
+import com.shop.salesapp.data.local.WalletBalanceCache
+import com.shop.salesapp.data.remote.CustomerFinance
+import com.shop.salesapp.data.remote.CustomerOrderRequest
+import com.shop.salesapp.data.remote.DeletionRequest
+import com.shop.salesapp.data.remote.InvoiceLine
+import com.shop.salesapp.data.remote.PaymentReceipt
+import com.shop.salesapp.data.remote.Product
+import com.shop.salesapp.data.remote.ShopApiClient
+import com.shop.salesapp.data.remote.ShopCustomer
+import com.shop.salesapp.data.remote.ShopInvoice
+import com.shop.salesapp.documents.BillPdfShare
+import com.shop.salesapp.documents.CustomerPdfGenerator
+import com.shop.salesapp.documents.InvoicePdfGenerator
+import com.shop.salesapp.qr.QrLabelPrinter
+import com.shop.salesapp.sync.PaymentSyncWorker
+import com.shop.salesapp.ui.product.rememberProductPhotoActions
+import com.shop.salesapp.ui.shell.SalesAppDeletionDialog
+import com.shop.salesapp.ui.shell.SalesAppMessageDialog
+import com.shop.salesapp.ui.shell.SalesAppNavigationBar
+import com.shop.salesapp.ui.shell.SalesAppQrDialogs
+import com.shop.salesapp.ui.shell.SalesAppSavingDialog
+import com.shop.salesapp.data.local.CustomerStore
+import com.shop.salesapp.data.local.BillStore
+import com.shop.salesapp.data.local.PendingCustomer
+import com.shop.salesapp.data.local.CustomerCache
+import com.shop.salesapp.data.local.BillCache
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
@@ -322,14 +359,14 @@ internal fun SalesApp(operationScope: CoroutineScope) {
     var newCustomerIsShopOwner by remember { mutableStateOf(false) }
     var savingCustomer by remember { mutableStateOf(false) }
     val cart = remember { mutableStateListOf<CartLine>() }
-    val bills = remember(context) { mutableStateListOf<ShopInvoice>().apply { addAll(BillCache.load(context)) } }
+    val bills = remember(context) { mutableStateListOf<ShopInvoice>() }
     val api = remember { ShopApiClient(BuildConfig.SHOP_API_BASE_URL) }
     val products = remember(context) {
         mutableStateListOf<Product>().apply { addAll(savedProducts.ifEmpty { previewProducts }) }
     }
     var printedQrSkus by remember(context) { mutableStateOf(QrLabelStatusStore.loadPrintedSkus(context)) }
     val cachedCustomers = remember(context) {
-        mutableStateListOf<ShopCustomer>().apply { addAll(CustomerCache.load(context)) }
+        mutableStateListOf<ShopCustomer>()
     }
     val lastAccount = remember { GoogleSignIn.getLastSignedInAccount(context) }
     var idToken by remember { mutableStateOf(lastAccount?.idToken) }
@@ -347,7 +384,7 @@ internal fun SalesApp(operationScope: CoroutineScope) {
         val merged = CustomerCache.merge(cachedCustomers.toList(), listOf(local))
         cachedCustomers.clear()
         cachedCustomers.addAll(merged)
-        CustomerCache.save(context, merged)
+        CustomerStore.save(context, merged)
         return local
     }
 
@@ -373,7 +410,7 @@ internal fun SalesApp(operationScope: CoroutineScope) {
                 val merged = CustomerCache.merge(cachedCustomers.toList(), listOf(synced))
                 cachedCustomers.clear()
                 cachedCustomers.addAll(merged)
-                CustomerCache.save(context, merged)
+                CustomerStore.save(context, merged)
                 CustomerCache.removePending(context, pending.phone)
                 syncedCount += 1
             }
@@ -638,6 +675,13 @@ internal fun SalesApp(operationScope: CoroutineScope) {
     BackHandler(enabled = screen != Screen.Home) { navigateBack() }
 
     LaunchedEffect(idToken, api.isConfigured) {
+        runCatchingCancellable { BillStore.load(context) }.onSuccess { saved ->
+            if (bills.isEmpty()) bills.addAll(saved)
+        }.onFailure { error ->
+            Log.e("BillStore", "Could not load the bill cache", error)
+            val legacy = withContext(Dispatchers.IO) { BillCache.loadLegacy(context) }
+            if (bills.isEmpty()) bills.addAll(legacy)
+        }
         val token = idToken ?: return@LaunchedEffect
         if (!api.isConfigured) return@LaunchedEffect
         runCatchingCancellable {
@@ -645,7 +689,7 @@ internal fun SalesApp(operationScope: CoroutineScope) {
         }
             .onSuccess { (fresh, remotePayments) ->
                 bills.clear(); bills.addAll(fresh)
-                BillCache.save(context, fresh)
+                BillStore.save(context, fresh)
                 madePayments = mergePaymentHistory(remotePayments, LocalPaymentLog.loadAll(context))
             }
             // This refresh is silent and runs at app launch/sign-in. Keep cached data
@@ -730,6 +774,16 @@ internal fun SalesApp(operationScope: CoroutineScope) {
     }
 
     LaunchedEffect(idToken, api.isConfigured) {
+        runCatchingCancellable { CustomerStore.load(context) }.onSuccess { saved ->
+            if (cachedCustomers.isEmpty()) cachedCustomers.addAll(saved)
+        }.onFailure { error ->
+            Log.e("CustomerStore", "Could not load the customer cache", error)
+            if (cachedCustomers.isEmpty()) {
+                cachedCustomers.addAll(CustomerCache.fromServerSnapshot(
+                    CustomerCache.loadLegacy(context), CustomerCache.loadPending(context)
+                ))
+            }
+        }
         val token = idToken ?: return@LaunchedEffect
         if (!api.isConfigured) return@LaunchedEffect
         runCatchingCancellable { withContext(Dispatchers.IO) { api.customers(token) } }
@@ -737,7 +791,7 @@ internal fun SalesApp(operationScope: CoroutineScope) {
                 val serverSnapshot = CustomerCache.fromServerSnapshot(downloaded, CustomerCache.loadPending(context))
                 cachedCustomers.clear()
                 cachedCustomers.addAll(serverSnapshot)
-                CustomerCache.save(context, serverSnapshot)
+                CustomerStore.save(context, serverSnapshot)
                 syncPendingCustomerUploads(token)
             }
     }
@@ -773,7 +827,7 @@ internal fun SalesApp(operationScope: CoroutineScope) {
                 val merged = CustomerCache.merge(cachedCustomers.toList(), downloaded)
                 cachedCustomers.clear()
                 cachedCustomers.addAll(merged)
-                CustomerCache.save(context, merged)
+                CustomerStore.save(context, merged)
                 val matches = downloaded.filter { CustomerCache.normalizePhone(it.phone).startsWith(digits) }.take(8)
                 if (CustomerCache.normalizePhone(customerPhone) == digits) customerMatches = matches
                 val exact = matches.firstOrNull { CustomerCache.normalizePhone(it.phone) == digits }
@@ -878,7 +932,7 @@ internal fun SalesApp(operationScope: CoroutineScope) {
                     val merged = CustomerCache.merge(cachedCustomers.toList(), listOf(customer))
                     cachedCustomers.clear()
                     cachedCustomers.addAll(merged)
-                    CustomerCache.save(context, merged)
+                    CustomerStore.save(context, merged)
                 }
             }
             .onFailure { message = it.message ?: "Could not search customers." }
@@ -1117,7 +1171,7 @@ internal fun SalesApp(operationScope: CoroutineScope) {
                     val merged = CustomerCache.fromServerSnapshot(freshCustomers, CustomerCache.loadPending(context))
                     cachedCustomers.clear()
                     cachedCustomers.addAll(merged)
-                    CustomerCache.save(context, merged)
+                    CustomerStore.save(context, merged)
                     message = "Customers synced from Shop."
                     syncPendingCustomerUploads(token)
                 }
@@ -1189,7 +1243,7 @@ internal fun SalesApp(operationScope: CoroutineScope) {
                 withContext(Dispatchers.IO) { api.bills(token, "") to api.payments(token) }
             }.onSuccess { (freshBills, freshPayments) ->
                 bills.clear(); bills.addAll(freshBills)
-                BillCache.save(context, freshBills)
+                BillStore.save(context, freshBills)
                 madePayments = mergePaymentHistory(freshPayments, LocalPaymentLog.loadAll(context))
             }
         }
@@ -1247,7 +1301,7 @@ internal fun SalesApp(operationScope: CoroutineScope) {
                     }
                     bills.clear()
                     bills.addAll(freshBills)
-                    BillCache.save(context, freshBills)
+                    BillStore.save(context, freshBills)
                     madePayments = mergePaymentHistory(freshPayments, LocalPaymentLog.loadAll(context))
                 }
                 if (approve && type == "BILL") {
@@ -1454,7 +1508,7 @@ internal fun SalesApp(operationScope: CoroutineScope) {
                     }.onSuccess { (freshBills, freshPayments) ->
                         bills.clear()
                         bills.addAll(freshBills)
-                        BillCache.save(context, freshBills)
+                        BillStore.save(context, freshBills)
                         madePayments = mergePaymentHistory(freshPayments, LocalPaymentLog.loadAll(context))
                     }
                     // Keep showing the last cached data if the other phone is offline or Shop is unavailable.
@@ -1623,7 +1677,7 @@ internal fun SalesApp(operationScope: CoroutineScope) {
                 OrderFormDraftCache.clear(context)
                 if (isNewCustomer) {
                     val merged = CustomerCache.merge(cachedCustomers.toList(), listOf(requestCustomer))
-                    cachedCustomers.clear(); cachedCustomers.addAll(merged); CustomerCache.save(context, merged)
+                    cachedCustomers.clear(); cachedCustomers.addAll(merged); CustomerStore.save(context, merged)
                 }
                 message = "Order ${request.requestNumber} sent to the manager. Status: ${request.status}."
                 orderMode = false
@@ -2288,13 +2342,14 @@ internal fun SalesApp(operationScope: CoroutineScope) {
                                             )
                                         } }
                                     )
-                                    val cachedBills = BillCache.merge(BillCache.load(context), listOf(newBill))
-                                    BillCache.save(context, cachedBills)
+                                    runCatchingCancellable {
+                                        BillStore.update(context) { saved -> BillCache.merge(saved, listOf(newBill)) }
+                                    }.onFailure { Log.e("BillStore", "Could not cache the saved bill", it) }
                                     if (isNewCustomer) {
                                         val merged = CustomerCache.merge(cachedCustomers.toList(), listOf(invoiceCustomer))
                                         cachedCustomers.clear()
                                         cachedCustomers.addAll(merged)
-                                        CustomerCache.save(context, merged)
+                                        CustomerStore.save(context, merged)
                                     }
                                     latestPdfUrl = ""
                                     latestInvoice = newBill
@@ -2421,7 +2476,7 @@ internal fun SalesApp(operationScope: CoroutineScope) {
                             runCatchingCancellable { withContext(Dispatchers.IO) { api.bills(token, "") } }
                                 .onSuccess { result ->
                                     bills.clear(); bills.addAll(result)
-                                    BillCache.save(context, result)
+                                    BillStore.save(context, result)
                                 }
                                 .onFailure { message = it.message ?: "Could not sync bills. Saved bills are still available on this phone." }
                             billsLoading = false
@@ -2478,7 +2533,7 @@ internal fun SalesApp(operationScope: CoroutineScope) {
                             runCatchingCancellable { withContext(Dispatchers.IO) { api.bills(token, "") to api.payments(token) } }
                                 .onSuccess { (freshBills, freshPayments) ->
                                     bills.clear(); bills.addAll(freshBills)
-                                    BillCache.save(context, freshBills)
+                                    BillStore.save(context, freshBills)
                                     madePayments = mergePaymentHistory(freshPayments, LocalPaymentLog.loadAll(context))
                                 }
                                 .onFailure { message = it.message ?: "Could not sync payments and balances." }
@@ -2538,7 +2593,7 @@ internal fun SalesApp(operationScope: CoroutineScope) {
                             val merged = CustomerCache.merge(cachedCustomers.toList(), listOf(customer))
                             cachedCustomers.clear()
                             cachedCustomers.addAll(merged)
-                            CustomerCache.save(context, merged)
+                            CustomerStore.save(context, merged)
                             if (savedToShop) CustomerCache.removePending(context, phone)
                             customer
                         }

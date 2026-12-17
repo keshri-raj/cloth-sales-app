@@ -25,11 +25,13 @@ fun cartLineCostAmount(line: CartLine): Int = lineAmount(line.product.costPrice,
 fun validCartPriceQuantity(line: CartLine): Boolean {
     if (!line.requiresMeasuredQuantity()) return true
     val measure = line.measureQuantity ?: return false
+    if (!measure.isFinite()) return false
     val scaled = measure * 1000
     return measure > 0 && kotlin.math.abs(scaled - scaled.roundToInt()) < 0.001
 }
 
 fun validCartQuantity(line: CartLine, enforceStock: Boolean = true): Boolean {
+    if (!line.quantity.isFinite()) return false
     val scaled = line.quantity * 1000
     val hasAtMostThreeDecimals = kotlin.math.abs(scaled - scaled.roundToInt()) < 0.001
     return line.quantity > 0 && (!enforceStock || line.quantity <= line.product.stock) && hasAtMostThreeDecimals &&

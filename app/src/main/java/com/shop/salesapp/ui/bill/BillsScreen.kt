@@ -66,11 +66,11 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.graphics.drawable.toBitmap
-import com.shop.salesapp.CustomerCache
-import com.shop.salesapp.DeletionRequest
-import com.shop.salesapp.ShopInvoice
-import com.shop.salesapp.PartialReturnRequest
-import com.shop.salesapp.InvoiceLine
+import com.shop.salesapp.data.local.CustomerCache
+import com.shop.salesapp.data.remote.DeletionRequest
+import com.shop.salesapp.data.remote.ShopInvoice
+import com.shop.salesapp.data.remote.PartialReturnRequest
+import com.shop.salesapp.data.remote.InvoiceLine
 import com.shop.salesapp.ui.common.AdminDeletionRequestsSection
 import com.shop.salesapp.ui.common.DetailLine
 import com.shop.salesapp.ui.common.ScreenHeader

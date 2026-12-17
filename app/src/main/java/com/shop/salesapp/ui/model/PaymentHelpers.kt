@@ -1,10 +1,10 @@
 package com.shop.salesapp.ui.model
 
-import com.shop.salesapp.CustomerFinance
-import com.shop.salesapp.CustomerPaymentAllocation
-import com.shop.salesapp.PaymentReceipt
-import com.shop.salesapp.ShopCustomer
-import com.shop.salesapp.ShopInvoice
+import com.shop.salesapp.data.remote.CustomerFinance
+import com.shop.salesapp.data.remote.CustomerPaymentAllocation
+import com.shop.salesapp.data.remote.PaymentReceipt
+import com.shop.salesapp.data.remote.ShopCustomer
+import com.shop.salesapp.data.remote.ShopInvoice
 
 fun addOptimisticPayment(finance: CustomerFinance, payment: PaymentReceipt): CustomerFinance {
     if (finance.payments.any { it.requestId == payment.requestId || it.receiptNumber == payment.receiptNumber }) return finance
@@ -38,8 +38,9 @@ fun confirmOptimisticPayment(finance: CustomerFinance, requestId: String, paymen
     val withoutPending = finance.payments.filterNot {
         (requestId.isNotBlank() && it.requestId == requestId) || it.receiptNumber == payment.receiptNumber
     }
-    val updated = finance.copy(payments = (listOf(payment) + withoutPending).take(50))
-    return if (represented) updated else addOptimisticPayment(updated, payment)
+    val updated = finance.copy(payments = withoutPending)
+    return if (represented) updated.copy(payments = (listOf(payment) + withoutPending).take(50))
+    else addOptimisticPayment(updated, payment)
 }
 
 fun replaceLocalPayment(finance: CustomerFinance, requestId: String, payment: PaymentReceipt): CustomerFinance =
@@ -93,4 +94,14 @@ fun applyPaymentAllocations(
         val due = allocation.dueAfter.coerceAtLeast(0)
         invoice.copy(paid = (invoice.total - due).coerceAtLeast(0), due = due, paymentMode = if (due == 0) method else "Credit")
     }
+}
+
+
+internal fun validPaymentDistribution(total: Int, entries: List<String>, credit: Boolean): Boolean {
+    if (total <= 0 || entries.none(String::isNotBlank)) return false
+    val amounts = entries.map { entry ->
+        if (entry.isBlank()) 0 else entry.toIntOrNull()?.takeIf { it >= 0 } ?: return false
+    }
+    val paid = amounts.sumOf(Int::toLong)
+    return if (credit) paid in 1L until total.toLong() else paid == total.toLong()
 }

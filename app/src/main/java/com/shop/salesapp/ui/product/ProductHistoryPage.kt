@@ -16,9 +16,9 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.shop.salesapp.Product
-import com.shop.salesapp.ProductHistoryEvent
-import com.shop.salesapp.ShopInvoice
+import com.shop.salesapp.data.remote.Product
+import com.shop.salesapp.data.remote.ProductHistoryEvent
+import com.shop.salesapp.data.remote.ShopInvoice
 import com.shop.salesapp.ui.model.formatQuantity
 import com.shop.salesapp.ui.model.quantityUnit
 import com.shop.salesapp.ui.model.priceUnit

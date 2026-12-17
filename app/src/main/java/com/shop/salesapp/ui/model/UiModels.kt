@@ -1,8 +1,8 @@
 package com.shop.salesapp.ui.model
 
-import com.shop.salesapp.CustomerOrderRequest
-import com.shop.salesapp.Product
-import com.shop.salesapp.ShopInvoice
+import com.shop.salesapp.data.remote.CustomerOrderRequest
+import com.shop.salesapp.data.remote.Product
+import com.shop.salesapp.data.remote.ShopInvoice
 
 data class DeletionTarget(val type: String, val recordId: String, val summary: String)
 

@@ -58,8 +58,8 @@ import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.shop.salesapp.Product
-import com.shop.salesapp.createQrBitmap
+import com.shop.salesapp.data.remote.Product
+import com.shop.salesapp.qr.createQrBitmap
 import com.shop.salesapp.ui.common.BillClothThumbnail
 import com.shop.salesapp.ui.common.DetailLine
 import com.shop.salesapp.ui.model.formatQuantity

@@ -46,9 +46,9 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.shop.salesapp.DeletionRequest
-import com.shop.salesapp.Product
-import com.shop.salesapp.ProductImageCache
+import com.shop.salesapp.data.remote.DeletionRequest
+import com.shop.salesapp.data.remote.Product
+import com.shop.salesapp.data.local.ProductImageCache
 import com.shop.salesapp.ui.theme.Ink
 import com.shop.salesapp.ui.theme.Muted
 import com.shop.salesapp.ui.theme.SoftBlue

@@ -1,5 +1,6 @@
 package com.shop.salesapp.ui.bill
 
+import com.shop.salesapp.ui.model.validPaymentDistribution
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.animation.core.RepeatMode
@@ -97,9 +98,9 @@ import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.shop.salesapp.CustomerCache
-import com.shop.salesapp.Product
-import com.shop.salesapp.ShopCustomer
+import com.shop.salesapp.data.local.CustomerCache
+import com.shop.salesapp.data.remote.Product
+import com.shop.salesapp.data.remote.ShopCustomer
 import com.shop.salesapp.ui.common.BillClothThumbnail
 import com.shop.salesapp.ui.common.DetailLine
 import com.shop.salesapp.ui.common.ScreenHeader
@@ -535,10 +536,9 @@ fun BillScreen(
     val splitValues = splitAmounts.map { it.toIntOrNull() ?: 0 }
     val splitPaidNow = splitValues.sum()
     val hasSplitEntries = splitAmounts.any(String::isNotBlank)
-    val validPaymentEntries = splitAmounts.all { it.isBlank() || it.toIntOrNull() != null }
     val paidNow = if (hasSplitEntries) splitPaidNow else creditAmountReceived.toIntOrNull() ?: 0
-    val validPaidAmount = paidStatusSelected && hasSplitEntries && validPaymentEntries && splitPaidNow == total
-    val validCreditAmount = isCredit && hasSplitEntries && validPaymentEntries && splitPaidNow in 1 until total
+    val validPaidAmount = paidStatusSelected && validPaymentDistribution(total, splitAmounts, credit = false)
+    val validCreditAmount = isCredit && validPaymentDistribution(total, splitAmounts, credit = true)
     val hasCreditPaymentReceived = isCredit && paidNow > 0
     val validPaymentSelection = orderMode || (paidStatusSelected && validPaidAmount) || (isCredit && validCreditAmount)
     val canSubmit = !saving && customerReady && validCart &&
