@@ -249,6 +249,10 @@ internal fun SalesApp(operationScope: CoroutineScope) {
     var splitCashAmount by remember { mutableStateOf("") }
     var splitUpiAmount by remember { mutableStateOf("") }
     var splitCardAmount by remember { mutableStateOf("") }
+    var splitWalletAmount by remember { mutableStateOf("") }
+    var billWalletBalance by remember { mutableStateOf<Int?>(null) }
+    var billWalletBalancePhone by remember { mutableStateOf("") }
+    var billWalletBalanceLoading by remember { mutableStateOf(false) }
     var billDiscountValue by remember { mutableStateOf("") }
     var billDiscountEnabled by remember { mutableStateOf(false) }
     var billMiscellaneousExtraValue by remember { mutableStateOf("") }
@@ -528,6 +532,7 @@ internal fun SalesApp(operationScope: CoroutineScope) {
         splitCashAmount = draft?.splitCashAmount.orEmpty()
         splitUpiAmount = draft?.splitUpiAmount.orEmpty()
         splitCardAmount = draft?.splitCardAmount.orEmpty()
+        splitWalletAmount = ""
         if (draft != null && splitCashAmount.isBlank() && splitUpiAmount.isBlank() && splitCardAmount.isBlank() &&
             draft.paymentMode in setOf("Cash", "UPI", "Card", "Split")
         ) {
@@ -793,6 +798,43 @@ internal fun SalesApp(operationScope: CoroutineScope) {
                 if (customerExists != true || customerName.isBlank()) message = it.message ?: "Could not search customers."
             }
         customerSearching = false
+    }
+
+    LaunchedEffect(screen, customerPhone, customerExists, idToken, api.isConfigured) {
+        billWalletBalance = null
+        billWalletBalancePhone = ""
+        billWalletBalanceLoading = false
+        val digits = CustomerCache.normalizePhone(customerPhone)
+        if (screen != Screen.Bill || customerExists != true || digits.length < 8) return@LaunchedEffect
+        val startedAt = android.os.SystemClock.elapsedRealtime()
+
+        // The customer is selected before the payment step, so show the last known
+        // balance immediately and refresh only when the cached value is stale.
+        val cachedBalance = WalletBalanceCache.load(context, digits)
+        val cacheFresh = cachedBalance?.isFresh() == true
+        if (cachedBalance != null) {
+            billWalletBalance = cachedBalance.amount
+            billWalletBalancePhone = digits
+        }
+        val cacheElapsed = android.os.SystemClock.elapsedRealtime() - startedAt
+        Log.i("WalletTiming", "cache=${if (cacheFresh) "fresh" else if (cachedBalance != null) "stale" else "miss"} elapsedMs=$cacheElapsed")
+        val token = idToken
+        if (token == null || !api.isConfigured || cacheFresh) return@LaunchedEffect
+        billWalletBalanceLoading = cachedBalance == null
+        val requestStartedAt = android.os.SystemClock.elapsedRealtime()
+        runCatchingCancellable { withContext(Dispatchers.IO) { api.customerFinance(token, customerPhone) } }
+            .onSuccess { finance ->
+                val balance = finance.advanceBalance.coerceAtLeast(0)
+                WalletBalanceCache.save(context, digits, balance)
+                billWalletBalance = balance
+                billWalletBalancePhone = digits
+                val updatedAt = android.os.SystemClock.elapsedRealtime()
+                Log.i("WalletTiming", "updated requestMs=${updatedAt - requestStartedAt} totalMs=${updatedAt - startedAt}")
+            }
+            .onFailure {
+                Log.i("WalletTiming", "refresh failed elapsedMs=${android.os.SystemClock.elapsedRealtime() - requestStartedAt}")
+            }
+        billWalletBalanceLoading = false
     }
 
     LaunchedEffect(screen, customerDirectoryQuery, idToken, api.isConfigured) {
@@ -1949,6 +1991,7 @@ internal fun SalesApp(operationScope: CoroutineScope) {
                             splitCashAmount = ""
                             splitUpiAmount = ""
                             splitCardAmount = ""
+                            splitWalletAmount = ""
                             creditAmountReceived = ""
                             creditPaymentMethod = ""
                             billDiscountValue = ""
@@ -1978,6 +2021,9 @@ internal fun SalesApp(operationScope: CoroutineScope) {
                     splitCashAmount = splitCashAmount,
                     splitUpiAmount = splitUpiAmount,
                     splitCardAmount = splitCardAmount,
+                    splitWalletAmount = splitWalletAmount,
+                    walletBalance = billWalletBalance.takeIf { billWalletBalancePhone == CustomerCache.normalizePhone(customerPhone) },
+                    walletBalanceLoading = billWalletBalanceLoading,
                     cart = cart,
                     imageLoader = { imageId ->
                         val token = idToken
@@ -2027,6 +2073,7 @@ internal fun SalesApp(operationScope: CoroutineScope) {
                     onSplitCashAmount = { splitCashAmount = it },
                     onSplitUpiAmount = { splitUpiAmount = it },
                     onSplitCardAmount = { splitCardAmount = it },
+                    onSplitWalletAmount = { splitWalletAmount = it },
                     onSelectCustomer = { selected ->
                         customerPhone = selected.phone
                         customerName = selected.name
@@ -2153,7 +2200,7 @@ internal fun SalesApp(operationScope: CoroutineScope) {
                         else if (!savingInvoice) {
                             val invoiceCustomer = ShopCustomer("", customerName, customerPhone, customerEmail)
                             val invoiceAddress = customerAddress
-                            val paymentParts = mapOf("Cash" to splitCashAmount, "UPI" to splitUpiAmount, "Card" to splitCardAmount)
+                            val paymentParts = mapOf("Cash" to splitCashAmount, "UPI" to splitUpiAmount, "Card" to splitCardAmount, "Wallet" to splitWalletAmount)
                                 .mapNotNull { (method, amount) -> amount.toIntOrNull()?.takeIf { it > 0 }?.let { method to it } }
                                 .toMap()
                             val invoicePayment = when {
@@ -2181,6 +2228,9 @@ internal fun SalesApp(operationScope: CoroutineScope) {
                                 }.onSuccess { created ->
                                     dismissKeyboard()
                                     CustomerHistoryCache.invalidate(context, invoiceCustomer.phone)
+                                    if (paymentParts.containsKey("Wallet") || editingInvoiceNumber != null) {
+                                        WalletBalanceCache.invalidate(context, invoiceCustomer.phone)
+                                    }
                                     val newBill = ShopInvoice(
                                         number = created.invoiceNumber,
                                         date = bills.firstOrNull { it.number == created.invoiceNumber }?.date ?: java.time.LocalDate.now().toString(),
@@ -2238,6 +2288,7 @@ internal fun SalesApp(operationScope: CoroutineScope) {
                                     splitCashAmount = ""
                                     splitUpiAmount = ""
                                     splitCardAmount = ""
+                                    splitWalletAmount = ""
                                     billDiscountValue = ""
                                     billDiscountEnabled = false
                                     billMiscellaneousExtraValue = ""
@@ -2265,6 +2316,7 @@ internal fun SalesApp(operationScope: CoroutineScope) {
                         splitCashAmount = ""
                         splitUpiAmount = ""
                         splitCardAmount = ""
+                        splitWalletAmount = ""
                         editingInvoiceNumber = null
                         billDiscountValue = ""
                         billDiscountEnabled = false
@@ -2316,7 +2368,8 @@ internal fun SalesApp(operationScope: CoroutineScope) {
                         splitCashAmount = breakdown["Cash"]?.toString().orEmpty()
                         splitUpiAmount = breakdown["UPI"]?.toString().orEmpty()
                         splitCardAmount = breakdown["Card"]?.toString().orEmpty()
-                        if (splitCashAmount.isBlank() && splitUpiAmount.isBlank() && splitCardAmount.isBlank() && bill.paid > 0) {
+                        splitWalletAmount = breakdown["Wallet"]?.toString().orEmpty()
+                        if (splitCashAmount.isBlank() && splitUpiAmount.isBlank() && splitCardAmount.isBlank() && splitWalletAmount.isBlank() && bill.paid > 0) {
                             when (bill.paymentMode) {
                                 "UPI" -> splitUpiAmount = bill.paid.toString()
                                 "Card" -> splitCardAmount = bill.paid.toString()

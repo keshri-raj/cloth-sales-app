@@ -40,6 +40,7 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ReceiptLong
 import androidx.compose.material.icons.rounded.AccountCircle
+import androidx.compose.material.icons.rounded.AccountBalanceWallet
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Contacts
 import androidx.compose.material.icons.rounded.DeleteOutline
@@ -380,6 +381,9 @@ fun BillScreen(
     splitCashAmount: String,
     splitUpiAmount: String,
     splitCardAmount: String,
+    splitWalletAmount: String,
+    walletBalance: Int?,
+    walletBalanceLoading: Boolean,
     cart: List<CartLine>,
     onName: (String) -> Unit,
     onPhone: (String) -> Unit,
@@ -396,6 +400,7 @@ fun BillScreen(
     onSplitCashAmount: (String) -> Unit,
     onSplitUpiAmount: (String) -> Unit,
     onSplitCardAmount: (String) -> Unit,
+    onSplitWalletAmount: (String) -> Unit,
     onSelectCustomer: (ShopCustomer) -> Unit,
     onPickContact: () -> Unit,
     onScan: () -> Unit,
@@ -465,12 +470,12 @@ fun BillScreen(
         return normalizedAmount.length > billTotalText.length ||
             (normalizedAmount.length == billTotalText.length && normalizedAmount > billTotalText)
     }
-    LaunchedEffect(paymentMode, creditAmountReceived, splitCashAmount, splitUpiAmount, splitCardAmount, total) {
-        val enteredSplitAmounts = listOf(splitCashAmount, splitUpiAmount, splitCardAmount)
+    LaunchedEffect(paymentMode, creditAmountReceived, splitCashAmount, splitUpiAmount, splitCardAmount, splitWalletAmount, total) {
+        val enteredSplitAmounts = listOf(splitCashAmount, splitUpiAmount, splitCardAmount, splitWalletAmount)
         val hasEnteredSplit = enteredSplitAmounts.any(String::isNotBlank)
         val enteredSplitTotal = enteredSplitAmounts.sumOf { it.toIntOrNull() ?: 0 }
         when {
-            paymentMode !in setOf("Credit", "Paid", "Split", "Cash", "UPI", "Card") -> showCreditAmountExceededDialog = false
+            paymentMode !in setOf("Credit", "Paid", "Split", "Cash", "UPI", "Card", "Wallet") -> showCreditAmountExceededDialog = false
             hasEnteredSplit && enteredSplitTotal > total -> showCreditAmountExceededDialog = true
             paymentMode == "Credit" && creditAmountReceived.isNotBlank() && amountExceedsBill(creditAmountReceived) -> showCreditAmountExceededDialog = true
             else -> showCreditAmountExceededDialog = false
@@ -485,6 +490,7 @@ fun BillScreen(
             onSplitCashAmount("")
             onSplitUpiAmount("")
             onSplitCardAmount("")
+            onSplitWalletAmount("")
         }
         previousPaymentTargetSignature = paymentTargetSignature
     }
@@ -522,10 +528,10 @@ fun BillScreen(
             .sortedBy { it.name.lowercase() }
     }
     val hasBelowCostPrice = !orderMode && cart.any { it.unitPrice < it.product.costPrice }
-    val paidPaymentMethods = setOf("Cash", "UPI", "Card")
+    val paidPaymentMethods = setOf("Cash", "UPI", "Card", "Wallet")
     val isCredit = paymentMode == "Credit"
     val paidStatusSelected = paymentMode == "Paid" || paymentMode == "Split" || paymentMode in paidPaymentMethods
-    val splitAmounts = listOf(splitCashAmount, splitUpiAmount, splitCardAmount)
+    val splitAmounts = listOf(splitCashAmount, splitUpiAmount, splitCardAmount, splitWalletAmount)
     val splitValues = splitAmounts.map { it.toIntOrNull() ?: 0 }
     val splitPaidNow = splitValues.sum()
     val hasSplitEntries = splitAmounts.any(String::isNotBlank)
@@ -546,7 +552,7 @@ fun BillScreen(
         !validCart && hasBelowCostPrice -> tr("A unit price cannot be below cost. Use Sell at cost price to charge cost.", "यूनिट कीमत लागत से कम नहीं हो सकती। लागत पर बेचने के लिए लागत वाला विकल्प चुनें।")
         !validCart -> tr("Check each quantity and enter weight/length where needed", "मात्रा जाँचें और जहाँ ज़रूरी हो वज़न/लंबाई लिखें")
         !orderMode && !validDiscount -> tr("Enter a valid discount", "सही छूट दर्ज करें")
-        !orderMode && paidStatusSelected && !validPaidAmount -> tr("Cash, UPI, and Card must add up to ₹$total", "Cash, UPI और Card की कुल राशि ₹$total होनी चाहिए")
+        !orderMode && paidStatusSelected && !validPaidAmount -> tr("Payment amounts must add up to ₹$total", "भुगतान की कुल राशि ₹$total होनी चाहिए")
         !orderMode && isCredit && !validCreditAmount -> tr("Enter a payment below ₹$total; the rest will remain due", "₹$total से कम भुगतान दर्ज करें; बाकी उधार रहेगा")
         !orderMode && !validPaymentSelection -> tr("Choose payment status and payment method", "भुगतान की स्थिति और तरीका चुनें")
         else -> when {
@@ -660,7 +666,12 @@ fun BillScreen(
         contentPadding = PaddingValues(
             top = 8.dp,
             bottom = if (keyboardVisible) 24.dp else if (!orderMode && cart.isNotEmpty()) {
-                if (isCredit && hasCreditPaymentReceived) 310.dp else 250.dp
+                when {
+                    !paymentStepOpen -> 120.dp
+                    isCredit && hasCreditPaymentReceived -> 360.dp
+                    hasSplitEntries -> 320.dp
+                    else -> 280.dp
+                }
             } else 142.dp
         ),
         verticalArrangement = Arrangement.spacedBy(8.dp)
@@ -1189,6 +1200,7 @@ fun BillScreen(
                           onSplitCashAmount("")
                           onSplitUpiAmount("")
                           onSplitCardAmount("")
+                          onSplitWalletAmount("")
                           paymentStepOpen = true
                           cartExpanded = false
                       },
@@ -1209,6 +1221,50 @@ fun BillScreen(
                       )
                   }
               } else {
+              val walletSelected = splitWalletAmount.toIntOrNull()?.let { it > 0 } == true
+              val previouslyAppliedWallet = if (editingExistingBill) splitWalletAmount.toIntOrNull() ?: 0 else 0
+              val usableWalletBalance = (walletBalance ?: 0).plus(previouslyAppliedWallet).coerceAtLeast(0)
+              Surface(
+                  modifier = Modifier.fillMaxWidth(),
+                  shape = RoundedCornerShape(13.dp),
+                  color = if (walletSelected) Color(0xFFE8F5E9) else Color(0xFFF6F8FA),
+                  border = BorderStroke(1.dp, if (walletSelected) Color(0xFF81C784) else Color(0xFFD9E3EE))
+              ) {
+                  Row(
+                      Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 2.dp),
+                      verticalAlignment = Alignment.CenterVertically,
+                      horizontalArrangement = Arrangement.spacedBy(9.dp)
+                  ) {
+                      Icon(Icons.Rounded.AccountBalanceWallet, null, tint = if (walletSelected) Color(0xFF2E7D32) else Ink, modifier = Modifier.size(22.dp))
+                      Text(
+                          tr("Use wallet balance", "वॉलेट बैलेंस इस्तेमाल करें"),
+                          modifier = Modifier.weight(1f),
+                          color = Ink,
+                          fontSize = 14.sp,
+                          fontWeight = FontWeight.SemiBold,
+                          maxLines = 1,
+                          overflow = TextOverflow.Ellipsis
+                      )
+                      Text(
+                          when {
+                              walletBalanceLoading -> tr("Checking…", "जाँच रहे हैं…")
+                              walletBalance == null -> tr("Unavailable", "उपलब्ध नहीं")
+                              else -> tr("₹$usableWalletBalance available", "₹$usableWalletBalance उपलब्ध")
+                          },
+                          color = Muted,
+                          fontSize = 12.sp,
+                          fontWeight = FontWeight.Medium,
+                          maxLines = 1
+                      )
+                      Switch(
+                          checked = walletSelected,
+                          enabled = !walletBalanceLoading && usableWalletBalance > 0 && walletBalance != null,
+                          onCheckedChange = { enabled ->
+                              onSplitWalletAmount(if (enabled) minOf(usableWalletBalance, total.coerceAtLeast(0)).toString() else "")
+                          }
+                      )
+                  }
+              }
               Surface(
                   modifier = Modifier.fillMaxWidth(),
                   shape = RoundedCornerShape(14.dp),
@@ -1216,7 +1272,7 @@ fun BillScreen(
                   border = BorderStroke(1.dp, Color(0xFFD9E3EE))
               ) {
                   Column(Modifier.padding(horizontal = 12.dp, vertical = 9.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                      Text(tr("Step 4 · Payment", "चरण 4 · भुगतान"), color = Ink, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                      Text(tr("Payment", "भुगतान"), color = Ink, fontSize = 16.sp, fontWeight = FontWeight.Bold)
                       Row(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
                           val neutralPaymentColor = Color(0xFFE9EDF2)
                           val neutralPaymentBorder = Color(0xFFD4DAE2)
@@ -1249,7 +1305,8 @@ fun BillScreen(
                               listOf(
                                   Triple(tr("Cash", "नकद") to splitCashAmount, Color(0xFF9A5700), Color(0xFFFFF4D6)),
                                   Triple("UPI" to splitUpiAmount, Color(0xFF1565C0), Color(0xFFE3F2FD)),
-                                  Triple(tr("Card", "कार्ड") to splitCardAmount, Color(0xFF7B1FA2), Color(0xFFF3E5F5))
+                                  Triple(tr("Card", "कार्ड") to splitCardAmount, Color(0xFF7B1FA2), Color(0xFFF3E5F5)),
+                                  Triple(tr("Wallet", "वॉलेट") to splitWalletAmount, Color(0xFF2E7D32), Color(0xFFE8F5E9))
                               ).forEach { (entry, methodColor, methodTint) ->
                                   val (method, amount) = entry
                                   Surface(
@@ -1390,6 +1447,18 @@ fun BillScreen(
                             .focusRequester(creditAmountFocusRequester)
                             .onFocusChanged { state -> creditAmountFocused = state.isFocused }
                     )
+                    if ((splitWalletAmount.toIntOrNull() ?: 0) > 0) {
+                        Surface(shape = RoundedCornerShape(10.dp), color = Color(0xFFE8F5E9)) {
+                            Row(
+                                Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 9.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(tr("Wallet", "वॉलेट"), color = Color(0xFF2E7D32), fontWeight = FontWeight.SemiBold)
+                                Text("₹${splitWalletAmount.toIntOrNull() ?: 0}", color = Color(0xFF2E7D32), fontWeight = FontWeight.Bold)
+                            }
+                        }
+                    }
                     val amountLeftToDistribute = (total - splitPaidNow).coerceAtLeast(0)
                     if (amountLeftToDistribute > 0) {
                         Surface(
@@ -1423,7 +1492,7 @@ fun BillScreen(
                             isCredit -> tr("Enter an amount greater than ₹0 and below ₹$total.", "₹0 से अधिक और ₹$total से कम राशि भरें।")
                             validPaidAmount -> null
                             splitPaidNow > total -> tr("Amounts exceed the bill total by ₹${splitPaidNow - total}.", "राशि बिल के कुल से ₹${splitPaidNow - total} अधिक है।")
-                            else -> tr("Cash, UPI, and Card must add up to ₹$total.", "Cash, UPI और Card की कुल राशि ₹$total होनी चाहिए।")
+                            else -> tr("Payment amounts must add up to ₹$total.", "भुगतान की कुल राशि ₹$total होनी चाहिए।")
                     }
                     paymentDistributionHint?.let { hint ->
                         Text(

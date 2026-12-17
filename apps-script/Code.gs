@@ -409,6 +409,15 @@ function applyDeletionRequest_(config, requestRow, columns) {
     const matches = table.rows.filter(function (row) { return String(row['Receipt #'] || '').trim() === recordId || String(row['Payment ID'] || '').trim() === recordId; });
     if (!matches.length) throw apiError_('That payment was not found.', 404);
     matches.forEach(function (row) { setTableCell_(table, row._rowNumber, 'Status', 'VOIDED'); });
+    const walletInvoiceNumbers = matches.filter(function (row) {
+      return String(row['Payment Method'] || '').trim().toLowerCase() === 'wallet' && Number(row.Amount) > 0;
+    }).map(function (row) { return String(row['Invoice #'] || '').trim(); }).filter(Boolean);
+    if (walletInvoiceNumbers.length) {
+      table.rows.filter(function (row) {
+        return walletInvoiceNumbers.indexOf(String(row['Invoice #'] || '').trim()) >= 0 &&
+          String(row['Payment Method'] || '').trim().toLowerCase() === 'wallet debit' && !isVoidedPayment_(row);
+      }).forEach(function (row) { setTableCell_(table, row._rowNumber, 'Status', 'VOIDED'); });
+    }
   } else if (type === 'BILL') {
     ensureColumn_(config, 'Sales Invoices', 'Status');
     ensureColumn_(config, 'Sales Items', 'Status');
@@ -1322,12 +1331,7 @@ function customerFinance_(config, phone) {
   const payments = readPaymentsTable_(config);
   const returns = getTable_(config, 'Sales Returns');
   const paidByInvoice = paymentsByInvoice_(payments);
-  const advanceBalance = (payments ? payments.rows : []).reduce(function (sum, row) {
-    return !isVoidedPayment_(row) && normalizedPhone_(row['Customer Phone']) === digits &&
-      !String(row['Invoice #'] || '').trim() && Number(row.Amount) > 0 ? sum + Number(row.Amount) : sum;
-  }, 0) + returns.rows.filter(function (row) {
-    return normalizedPhone_(row['Customer Phone']) === digits && String(row.Status || '').toUpperCase() !== 'VOIDED';
-  }).reduce(function (sum, row) { return sum + Number(row['Credit Issued'] || 0); }, 0);
+  const advanceBalance = customerWalletBalance_(payments, returns, digits);
   let totalPurchases = 0;
   let totalPaid = 0;
   invoices.forEach(function (row) {
@@ -1380,6 +1384,21 @@ function customerFinance_(config, phone) {
     },
     payments: recentPayments,
   };
+}
+
+function customerWalletBalance_(payments, returns, normalizedPhone) {
+  const paymentBalance = (payments ? payments.rows : []).reduce(function (sum, row) {
+    if (isVoidedPayment_(row) || normalizedPhone_(row['Customer Phone']) !== normalizedPhone) return sum;
+    const method = String(row['Payment Method'] || '').trim().toLowerCase();
+    const amount = Number(row.Amount || 0);
+    if (method === 'wallet debit' && amount < 0) return sum + amount;
+    if (!String(row['Invoice #'] || '').trim() && amount > 0) return sum + amount;
+    return sum;
+  }, 0);
+  const returnCredit = (returns ? returns.rows : []).filter(function (row) {
+    return normalizedPhone_(row['Customer Phone']) === normalizedPhone && String(row.Status || '').toUpperCase() !== 'VOIDED';
+  }).reduce(function (sum, row) { return sum + Number(row['Credit Issued'] || 0); }, 0);
+  return Math.max(0, Math.round(paymentBalance + returnCredit));
 }
 
 function listPayments_(config) {
@@ -1450,7 +1469,7 @@ function receivePayment_(config, payload, userEmail) {
     if (String(existing['Invoice #'] || '').trim() !== invoiceNumber || normalizedPhone_(existing['Customer Phone']) !== digits) {
       throw apiError_('This payment reference was already used for a different bill.', 409);
     }
-    const recordedAmount = Math.max(0, payments.rows.filter(function (row) { return !isVoidedPayment_(row) && String(row['Invoice #'] || '').trim() === invoiceNumber; })
+    const recordedAmount = Math.max(0, payments.rows.filter(function (row) { return !isVoidedPayment_(row) && String(row['Invoice #'] || '').trim() === invoiceNumber && Number(row.Amount) > 0; })
       .reduce(function (sum, row) { return sum + Number(row.Amount || 0); }, 0) - cashRefunds);
     return {
       payment: {
@@ -1461,7 +1480,7 @@ function receivePayment_(config, payload, userEmail) {
       invoiceDue: Math.max(0, total - recordedAmount),
     };
   }
-  const invoicePaymentRows = payments.rows.filter(function (row) { return !isVoidedPayment_(row) && String(row['Invoice #'] || '').trim() === invoiceNumber; });
+  const invoicePaymentRows = payments.rows.filter(function (row) { return !isVoidedPayment_(row) && String(row['Invoice #'] || '').trim() === invoiceNumber && Number(row.Amount) > 0; });
   const recordedAmount = Math.max(0, invoicePaymentRows.reduce(function (sum, row) { return sum + Number(row.Amount || 0); }, 0) - cashRefunds);
   const hasPaymentRows = payments.rows.some(function (row) { return String(row['Invoice #'] || '').trim() === invoiceNumber; });
   const alreadyPaid = hasPaymentRows ? recordedAmount
@@ -1717,7 +1736,7 @@ function createInvoice_(config, payload, userEmail, editingInvoiceNumber) {
   const paymentMode = String(payload.paymentMode || '').trim();
   const items = payload.items;
   if (normalizedPhone_(phone).length < 8) throw apiError_('Enter a valid customer phone number.', 400);
-  if (!['Cash', 'UPI', 'Card', 'Credit', 'Split'].includes(paymentMode)) throw apiError_('Choose Cash, UPI, Card, Credit, or Split.', 400);
+  if (!['Cash', 'UPI', 'Card', 'Wallet', 'Credit', 'Split'].includes(paymentMode)) throw apiError_('Choose Cash, UPI, Card, Wallet, Credit, or Split.', 400);
   if (!Array.isArray(items) || items.length === 0 || items.length > 100) throw apiError_('Add between 1 and 100 clothes before saving the bill.', 400);
   if (items.some(function (item) { return !item || typeof item !== 'object' || !String(item.sku || '').trim(); })) {
     throw apiError_('One or more bill items are missing a cloth code. Remove the incomplete item and add it again.', 400);
@@ -1729,7 +1748,7 @@ function createInvoice_(config, payload, userEmail, editingInvoiceNumber) {
   // reading headers or reserving rows for a measured-price sale.
   ensureColumns_(config, 'Sales Items', ['Status', 'Unit', 'Pricing Unit', 'Measure Quantity']);
   ensureColumns_(config, 'Sales Invoices', ['Miscellaneous Extra']);
-  const tables = getTables_(config, ['Inventory', 'Customers', 'Sales Invoices', 'Sales Items', 'Payments']);
+  const tables = getTables_(config, ['Inventory', 'Customers', 'Sales Invoices', 'Sales Items', 'Payments', 'Sales Returns']);
   const inventory = tables.Inventory;
   const customers = tables.Customers;
   const invoices = tables['Sales Invoices'];
@@ -1862,25 +1881,37 @@ function createInvoice_(config, payload, userEmail, editingInvoiceNumber) {
     throw apiError_('Discount is too high. The bill total cannot be below the combined purchase cost of the items.', 400);
   }
   if (!String(customer['Customer Name'] || name || '').trim()) throw apiError_('Enter the customer name before saving this bill.', 400);
-  const submittedPayments = paymentMode === 'Credit' || paymentMode === 'Split'
-    ? (Array.isArray(payload.payments) ? payload.payments : [])
-    : [];
+  const submittedPayments = Array.isArray(payload.payments) ? payload.payments : [];
   const paymentParts = submittedPayments.map(function (payment) {
     return { method: String(payment && payment.method || '').trim(), amount: Number(payment && payment.amount || 0) };
   });
   if (!paymentParts.length && paymentMode === 'Credit' && Number(payload.amountReceived || 0) > 0) {
     paymentParts.push({ method: String(payload.paymentMethod || '').trim(), amount: Number(payload.amountReceived) });
   }
-  if (!paymentParts.length && ['Cash', 'UPI', 'Card'].includes(paymentMode)) paymentParts.push({ method: paymentMode, amount: total });
-  if (paymentParts.some(function (payment) { return !['Cash', 'UPI', 'Card'].includes(payment.method) || !Number.isInteger(payment.amount) || payment.amount <= 0; })) {
-    throw apiError_('Each split payment must have a valid Cash, UPI, or Card amount.', 400);
+  if (!paymentParts.length && ['Cash', 'UPI', 'Card', 'Wallet'].includes(paymentMode)) paymentParts.push({ method: paymentMode, amount: total });
+  if (paymentParts.some(function (payment) { return !['Cash', 'UPI', 'Card', 'Wallet'].includes(payment.method) || !Number.isInteger(payment.amount) || payment.amount <= 0; })) {
+    throw apiError_('Each payment must have a valid Cash, UPI, Card, or Wallet amount.', 400);
+  }
+  const walletAmount = paymentParts.filter(function (payment) { return payment.method === 'Wallet'; }).reduce(function (sum, payment) { return sum + payment.amount; }, 0);
+  if (walletAmount > 0) {
+    const currentWallet = customerWalletBalance_(paymentTable, tables['Sales Returns'], normalizedPhone_(phone));
+    const oldWalletDebit = oldActivePayments.reduce(function (sum, row) {
+      return String(row['Payment Method'] || '').trim().toLowerCase() === 'wallet debit' && Number(row.Amount) < 0
+        ? sum - Number(row.Amount) : sum;
+    }, 0);
+    if (walletAmount > currentWallet + oldWalletDebit) throw apiError_('The customer wallet balance changed. Refresh it and try again.', 409);
   }
   const amountReceived = paymentMode === 'Credit' || paymentMode === 'Split'
     ? paymentParts.reduce(function (sum, payment) { return sum + payment.amount; }, 0)
     : total;
   const paymentMethod = paymentMode === 'Credit' || paymentMode === 'Split' ? 'Split' : paymentMode;
+  const submittedPaymentTotal = paymentParts.reduce(function (sum, payment) { return sum + payment.amount; }, 0);
   if (!Number.isInteger(amountReceived) || amountReceived < 0 || amountReceived > total) {
     throw apiError_('Amount received must be between ₹0 and the bill total of ₹' + total + '.', 400);
+  }
+  if (paymentMode !== 'Credit' && submittedPaymentTotal !== total) throw apiError_('Payment amounts must add up to the bill total of ₹' + total + '.', 400);
+  if (['Cash', 'UPI', 'Card', 'Wallet'].includes(paymentMode) && paymentParts.some(function (payment) { return payment.method !== paymentMode; })) {
+    throw apiError_('The selected payment method does not match the payment details.', 400);
   }
   if (paymentMode === 'Split' && amountReceived !== total) throw apiError_('Split payment amounts must add up to the bill total of ₹' + total + '.', 400);
   if (paymentMode === 'Credit' && (amountReceived <= 0 || amountReceived >= total)) throw apiError_('For Due / credit, enter a payment greater than zero and less than the bill total.', 400);
@@ -1889,7 +1920,7 @@ function createInvoice_(config, payload, userEmail, editingInvoiceNumber) {
   // Reserve all bill, item, and payment rows before writing the transaction.
   const invoiceRow = existingInvoice ? existingInvoice._rowNumber : nextFreeRow_(invoices);
   const salesRows = nextFreeRows_(salesItems, resolvedLines.length);
-  const paymentRows = amountReceived > 0 ? nextFreeRows_(paymentTable, paymentParts.length) : [];
+  const paymentRows = amountReceived > 0 ? nextFreeRows_(paymentTable, paymentParts.length + (walletAmount > 0 ? 1 : 0)) : [];
   const number = existingInvoice ? editingInvoiceNumber : invoiceNumber_();
   const date = Utilities.formatDate(new Date(), APP.timeZone, 'yyyy-MM-dd');
   const customerSummary = { name: name || String(customer['Customer Name']), phone: phone };
@@ -1924,6 +1955,17 @@ function createInvoice_(config, payload, userEmail, editingInvoiceNumber) {
         },
       });
     });
+    if (walletAmount > 0) {
+      plans.push({
+        title: 'Payments', table: paymentTable, rowNumber: paymentRows[paymentParts.length],
+        record: {
+          'Payment ID': newId_('PAY'), Date: Utilities.formatDate(new Date(), APP.timeZone, 'yyyy-MM-dd HH:mm:ss'),
+          'Customer ID': String(customer['Customer ID']), 'Customer Phone': phone,
+          'Invoice #': number, Amount: -walletAmount, 'Payment Method': 'Wallet debit',
+          'Received By': userEmail, Notes: 'Customer wallet applied to bill', 'Receipt #': '', Status: 'ACTIVE',
+        },
+      });
+    }
     const cellPlans = [];
     if (existingInvoice) {
       oldActiveItems.forEach(function (row) { cellPlans.push({ table: salesItems, rowNumber: row._rowNumber, header: 'Status', value: 'VOIDED' }); });

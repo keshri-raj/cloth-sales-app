@@ -371,7 +371,7 @@ class ShopApiClient(baseUrl: String) {
                 discount = row.optDouble("discount", 0.0).toInt(),
                 miscellaneousExtra = row.optDouble("miscellaneousExtra", 0.0).toInt(),
                 paymentBreakdown = row.optJSONObject("paymentBreakdown")?.let { breakdown ->
-                    mapOf("Cash" to breakdown.optDouble("Cash").toInt(), "UPI" to breakdown.optDouble("UPI").toInt(), "Card" to breakdown.optDouble("Card").toInt()).filterValues { it > 0 }
+                    mapOf("Cash" to breakdown.optDouble("Cash").toInt(), "UPI" to breakdown.optDouble("UPI").toInt(), "Card" to breakdown.optDouble("Card").toInt(), "Wallet" to breakdown.optDouble("Wallet").toInt()).filterValues { it > 0 }
                 } ?: emptyMap(),
                 returnedAmount = row.optDouble("returnedAmount", 0.0).toInt(),
                 storeCreditIssued = row.optDouble("storeCreditIssued", 0.0).toInt()
@@ -535,7 +535,7 @@ class ShopApiClient(baseUrl: String) {
             row.optDouble("subtotal").toInt(), row.optDouble("discount").toInt(), createdItems,
             row.optDouble("miscellaneousExtra").toInt(),
             row.optJSONObject("paymentBreakdown")?.let { breakdown ->
-                mapOf("Cash" to breakdown.optDouble("Cash").toInt(), "UPI" to breakdown.optDouble("UPI").toInt(), "Card" to breakdown.optDouble("Card").toInt()).filterValues { it > 0 }
+                mapOf("Cash" to breakdown.optDouble("Cash").toInt(), "UPI" to breakdown.optDouble("UPI").toInt(), "Card" to breakdown.optDouble("Card").toInt(), "Wallet" to breakdown.optDouble("Wallet").toInt()).filterValues { it > 0 }
             } ?: emptyMap()
         )
     }
