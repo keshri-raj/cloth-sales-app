@@ -69,12 +69,14 @@ fun ScreenHeader(
     clearEnabled: Boolean = true,
     premiumActive: Boolean = false,
     premiumEnabled: Boolean = true,
-    onPremiumClick: (() -> Unit)? = null
+    onPremiumClick: (() -> Unit)? = null,
+    trailingAction: (@Composable () -> Unit)? = null
 ) {
     Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
         IconButton(onClick = onBack, modifier = Modifier.size(52.dp)) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Go back", tint = Ink) }
         Spacer(Modifier.width(8.dp))
         Text(title, fontSize = 24.sp, fontWeight = FontWeight.Bold, color = Ink, modifier = Modifier.weight(1f))
+        trailingAction?.invoke()
         if (onPremiumClick != null) {
             IconButton(onClick = onPremiumClick, enabled = premiumEnabled, modifier = Modifier.size(44.dp)) {
                 Icon(

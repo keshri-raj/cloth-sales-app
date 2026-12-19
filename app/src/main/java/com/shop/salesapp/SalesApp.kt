@@ -6,6 +6,7 @@ import com.shop.salesapp.data.local.CustomerHistoryCache
 import com.shop.salesapp.data.local.LocalPaymentLog
 import com.shop.salesapp.data.local.NewClothFormDraft
 import com.shop.salesapp.data.local.NewClothFormDraftCache
+import com.shop.salesapp.data.local.newVariantDraft
 import com.shop.salesapp.data.local.OrderFormDraft
 import com.shop.salesapp.data.local.OrderFormDraftCache
 import com.shop.salesapp.data.local.ProductCache
@@ -294,6 +295,9 @@ internal fun SalesApp(operationScope: CoroutineScope) {
     var billDiscountEnabled by remember { mutableStateOf(false) }
     var billMiscellaneousExtraValue by remember { mutableStateOf("") }
     var billMiscellaneousExtraEnabled by remember { mutableStateOf(false) }
+    var variantSourceSku by remember { mutableStateOf<String?>(null) }
+    var variantSourceImageId by remember { mutableStateOf("") }
+    var loadingVariantPhoto by remember { mutableStateOf(false) }
     var productName by remember { mutableStateOf("") }
     var productSizeVariant by remember { mutableStateOf("") }
     var productCategory by remember { mutableStateOf("") }
@@ -481,7 +485,8 @@ internal fun SalesApp(operationScope: CoroutineScope) {
                 unit = productUnit,
                 pricingUnit = productPricingUnit,
                 photoBase64 = productImageBase64
-            )
+            ),
+            variantSourceSku
         )
     }
 
@@ -591,8 +596,11 @@ internal fun SalesApp(operationScope: CoroutineScope) {
         orderMode = false
     }
 
-    fun restoreNewClothDraft() {
-        val draft = NewClothFormDraftCache.load(context)
+    fun restoreNewClothDraft(source: Product? = null) {
+        variantSourceSku = source?.sku
+        variantSourceImageId = source?.imageId.orEmpty()
+        loadingVariantPhoto = false
+        val draft = NewClothFormDraftCache.load(context, variantSourceSku) ?: source?.let(::newVariantDraft)
         productName = draft?.name.orEmpty()
         productSizeVariant = draft?.sizeVariant.orEmpty()
         productCategory = draft?.category.orEmpty()
@@ -611,11 +619,35 @@ internal fun SalesApp(operationScope: CoroutineScope) {
         }.getOrNull()
     }
 
+    LaunchedEffect(screen, variantSourceSku, variantSourceImageId) {
+        val sku = variantSourceSku ?: return@LaunchedEffect
+        val imageId = variantSourceImageId
+        if (screen != Screen.AddProduct || imageId.isBlank() || productImageBase64.isNotBlank()) return@LaunchedEffect
+        loadingVariantPhoto = true
+        try {
+            val bytes = withContext(Dispatchers.IO) {
+                ProductImageCache.loadBytes(context, sku, imageId)
+                    ?: idToken?.let { token ->
+                        runCatchingCancellable { api.productImage(token, imageId) }.getOrNull()
+                    }
+            }
+            if (productImageBase64.isBlank() && bytes != null && bytes.size <= 120_000) {
+                val bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+                if (bitmap != null) {
+                    productImageBase64 = Base64.encodeToString(bytes, Base64.NO_WRAP)
+                    productImageBitmap = bitmap
+                }
+            }
+        } finally {
+            loadingVariantPhoto = false
+        }
+    }
+
     LaunchedEffect(
         screen, customerName, customerPhone, customerEmail, customerAddress, customerExists, cart.toList(),
         paymentMode, billDiscountValue, billDiscountEnabled, billMiscellaneousExtraValue, billMiscellaneousExtraEnabled, creditAmountReceived, creditPaymentMethod,
         productName, productSizeVariant, productCategory, sellingPrice, unitCost, openingStock,
-        fractionalQuantity, productUnit, productPricingUnit, productImageBase64, createdQrSku
+        fractionalQuantity, productUnit, productPricingUnit, productImageBase64, createdQrSku, variantSourceSku
     ) {
         when (screen) {
             Screen.PlaceOrder -> {
@@ -629,7 +661,7 @@ internal fun SalesApp(operationScope: CoroutineScope) {
             Screen.AddProduct -> if (createdQrSku == null) {
                 delay(300)
                 saveNewClothDraft()
-            } else NewClothFormDraftCache.clear(context)
+            } else NewClothFormDraftCache.clear(context, variantSourceSku)
             else -> Unit
         }
     }
@@ -669,6 +701,21 @@ internal fun SalesApp(operationScope: CoroutineScope) {
             Screen.ProductCenter, Screen.Search, Screen.Catalog, Screen.ProductDetail, Screen.AddProduct, Screen.PlaceOrder, Screen.OrderRequests, Screen.OrderRequestDetail -> 2
             Screen.Payments, Screen.CollectPayment -> 3
             else -> -1
+        }
+    }
+
+    fun finishProductCreation() {
+        NewClothFormDraftCache.clear(context, variantSourceSku)
+        createdQrSku = null
+        productImageBase64 = ""; productImageBitmap = null
+        productName = ""; productSizeVariant = ""; productCategory = ""; sellingPrice = ""; unitCost = ""; openingStock = ""; fractionalQuantity = false; productUnit = ""; productPricingUnit = ""
+        if (variantSourceSku != null) {
+            variantSourceSku = null
+            variantSourceImageId = ""
+            screen = if (backStack.isNotEmpty()) backStack.removeAt(backStack.lastIndex) else Screen.Catalog
+            selectedTab = 2
+        } else {
+            backStack.clear(); selectedTab = 0; screen = Screen.Home
         }
     }
 
@@ -1359,6 +1406,7 @@ internal fun SalesApp(operationScope: CoroutineScope) {
         sizeVariant: String,
         category: String,
         price: Int,
+        cost: Int?,
         fractionalQuantity: Boolean,
         unit: String,
         pricingUnit: String,
@@ -1373,7 +1421,7 @@ internal fun SalesApp(operationScope: CoroutineScope) {
         operationScope.launch {
             runCatchingCancellable {
                 withContext(Dispatchers.IO) {
-                    api.updateProduct(token, product.sku, name, category, price, fractionalQuantity, unit, sizeVariant, pricingUnit)
+                    api.updateProduct(token, product.sku, name, category, price, fractionalQuantity, unit, sizeVariant, pricingUnit, cost)
                     api.products(token, "")
                 }
             }.onSuccess { fresh ->
@@ -1984,8 +2032,10 @@ internal fun SalesApp(operationScope: CoroutineScope) {
                     unit = productUnit,
                     pricingUnit = productPricingUnit,
                     photo = productImageBitmap,
-                    onTakePhoto = { productPhotoActions.takePhoto() },
-                    onChoosePhoto = { productPhotoActions.choosePhoto() },
+                    variantMode = variantSourceSku != null,
+                    loadingVariantPhoto = loadingVariantPhoto,
+                    onTakePhoto = { productPhotoActions.setTargetSku(null); productPhotoActions.takePhoto() },
+                    onChoosePhoto = { productPhotoActions.setTargetSku(null); productPhotoActions.choosePhoto() },
                     onName = { productName = it },
                     onSizeVariant = { productSizeVariant = it },
                     onCategory = { productCategory = it },
@@ -2018,7 +2068,8 @@ internal fun SalesApp(operationScope: CoroutineScope) {
                         productPricingUnit = ""
                         productImageBase64 = ""
                         productImageBitmap = null
-                        NewClothFormDraftCache.clear(context)
+                        variantSourceImageId = ""
+                        NewClothFormDraftCache.clear(context, variantSourceSku)
                     },
                     onSave = {
                         val token = idToken
@@ -2026,6 +2077,7 @@ internal fun SalesApp(operationScope: CoroutineScope) {
                         else if (productCategory.isBlank()) message = "Choose a category before saving this cloth."
                         else if (productUnit.isBlank()) message = "Choose what this cloth is sold in."
                         else if (productPricingUnit.isBlank()) message = "Choose what the price is measured in."
+                        else if (variantSourceSku != null && productSizeVariant.isBlank()) message = "Enter a new size or variant."
                         else if (token == null) beginSignIn(returnTo = Screen.AddProduct)
                         else if (!savingCloth) operationScope.launch {
                             savingCloth = true
@@ -2035,7 +2087,7 @@ internal fun SalesApp(operationScope: CoroutineScope) {
                                         api.createProduct(token, productName, productCategory, sellingPrice.toDouble(), unitCost.toDouble(), openingStock.toDouble(), productImageBase64, fractionalQuantity, productUnit, productPricingUnit, productSizeVariant)
                                     }
                                 }.onSuccess { created ->
-                                    NewClothFormDraftCache.clear(context)
+                                    NewClothFormDraftCache.clear(context, variantSourceSku)
                                     val addedDate = created.dateAdded.ifBlank { java.time.LocalDate.now(java.time.ZoneId.of("Asia/Kolkata")).toString() }
                                     val newProduct = Product(created.sku, created.name, productCategory, created.price, created.stock, created.imageId, true, created.fractionalQuantity, created.unit, created.pricingUnit, created.sizeVariant, addedDate, created.costPrice)
                                     val merged = ProductCache.merge(products.toList(), listOf(newProduct))
@@ -2682,8 +2734,12 @@ internal fun SalesApp(operationScope: CoroutineScope) {
                             } else requestEntryDeletion("PRODUCT", product.sku, product.name)
                         },
                         onProductQr = { qrPreviewProduct = product },
-                        onEdit = { name, sizeVariant, category, price, fractional, unit, pricingUnit, complete ->
-                            updateClothDetails(product, name, sizeVariant, category, price, fractional, unit, pricingUnit, complete)
+                        onAddVariant = {
+                            restoreNewClothDraft(product)
+                            navigateTo(Screen.AddProduct)
+                        },
+                        onEdit = { name, sizeVariant, category, price, cost, fractional, unit, pricingUnit, complete ->
+                            updateClothDetails(product, name, sizeVariant, category, price, cost, fractional, unit, pricingUnit, complete)
                         },
                         onBack = { navigateBack() }
                     )
@@ -2726,17 +2782,13 @@ internal fun SalesApp(operationScope: CoroutineScope) {
             createdQrSku = createdQrSku,
             previewProduct = qrPreviewProduct,
             products = products,
-            onFinishProductCreation = {
-                NewClothFormDraftCache.clear(context)
-                createdQrSku = null
-                productName = ""; productSizeVariant = ""; productCategory = ""; sellingPrice = ""; unitCost = ""; openingStock = ""; fractionalQuantity = false; productUnit = ""; productPricingUnit = ""
-                backStack.clear(); selectedTab = 0; screen = Screen.Home
-            },
+            onFinishProductCreation = ::finishProductCreation,
             onCreatedQrProductMissing = {
                 message = "Cloth saved, but it is not in the local list yet. Use Find a cloth to print its QR label."
             },
             onPrintQrLabel = { product ->
-                createdQrSku = null
+                if (createdQrSku != null && variantSourceSku != null) finishProductCreation()
+                else createdQrSku = null
                 qrPreviewProduct = null
                 shareQrLabelPdf(listOf(product))
             },

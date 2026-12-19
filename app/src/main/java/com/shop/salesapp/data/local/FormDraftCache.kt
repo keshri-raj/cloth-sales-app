@@ -28,6 +28,17 @@ internal data class NewClothFormDraft(
     val photoBase64: String = ""
 )
 
+/** A variant copies shared details but always starts with a new size and stock. */
+internal fun newVariantDraft(product: Product): NewClothFormDraft = NewClothFormDraft(
+    name = product.name,
+    category = product.category,
+    price = product.price.toString(),
+    cost = product.costPrice.toString(),
+    fractionalQuantity = product.fractionalQuantity,
+    unit = com.shop.salesapp.ui.model.normalizedUnit(product.unit, product.fractionalQuantity),
+    pricingUnit = com.shop.salesapp.ui.model.normalizedUnit(product.pricingUnit.ifBlank { product.unit }, product.fractionalQuantity)
+)
+
 internal data class BillFormDraft(
     val customerName: String = "",
     val customerPhone: String = "",
@@ -137,8 +148,10 @@ internal object NewClothFormDraftCache {
     private const val PREFS = "sales_app_form_drafts"
     private const val KEY_CLOTH = "new_cloth_draft"
 
-    fun load(context: Context): NewClothFormDraft? {
-        val raw = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(KEY_CLOTH, null) ?: return null
+    private fun key(sourceSku: String?) = sourceSku?.let { "${KEY_CLOTH}_variant_$it" } ?: KEY_CLOTH
+
+    fun load(context: Context, sourceSku: String? = null): NewClothFormDraft? {
+        val raw = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(key(sourceSku), null) ?: return null
         return runCatching {
             val root = JSONObject(raw)
             NewClothFormDraft(
@@ -156,12 +169,12 @@ internal object NewClothFormDraftCache {
         }.getOrNull()
     }
 
-    fun save(context: Context, draft: NewClothFormDraft) {
+    fun save(context: Context, draft: NewClothFormDraft, sourceSku: String? = null) {
         if (draft.name.isBlank() && draft.sizeVariant.isBlank() && draft.category.isBlank() && draft.price.isBlank() &&
             draft.cost.isBlank() && draft.stock.isBlank() && draft.photoBase64.isBlank() &&
             !draft.fractionalQuantity && draft.unit.isBlank() && draft.pricingUnit.isBlank()
         ) {
-            clear(context)
+            clear(context, sourceSku)
             return
         }
         val root = JSONObject()
@@ -175,11 +188,11 @@ internal object NewClothFormDraftCache {
             .put("unit", draft.unit)
             .put("pricingUnit", draft.pricingUnit)
             .put("photoBase64", draft.photoBase64)
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString(KEY_CLOTH, root.toString()).apply()
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString(key(sourceSku), root.toString()).apply()
     }
 
-    fun clear(context: Context) {
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().remove(KEY_CLOTH).apply()
+    fun clear(context: Context, sourceSku: String? = null) {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().remove(key(sourceSku)).apply()
     }
 }
 

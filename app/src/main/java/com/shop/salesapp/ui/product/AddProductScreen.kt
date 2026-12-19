@@ -85,6 +85,8 @@ fun AddProductScreen(
     unit: String,
     pricingUnit: String,
     photo: Bitmap?,
+    variantMode: Boolean = false,
+    loadingVariantPhoto: Boolean = false,
     onTakePhoto: () -> Unit,
     onChoosePhoto: () -> Unit,
     onName: (String) -> Unit,
@@ -100,9 +102,16 @@ fun AddProductScreen(
     onClear: () -> Unit,
     onSave: () -> Unit
 ) {
+    var priceTarget by remember { mutableStateOf<PriceTarget?>(null) }
     var categoryPickerOpen by remember { mutableStateOf(false) }
     var categorySearch by remember { mutableStateOf("") }
     var showClearConfirmation by remember { mutableStateOf(false) }
+    priceTarget?.let { target ->
+        PriceAssistantDialog(target, if (target == PriceTarget.COST) price else cost, onDismiss = { priceTarget = null }) { result ->
+            if (target == PriceTarget.COST) onCost(result) else onPrice(result)
+            priceTarget = null
+        }
+    }
     val scrollState = rememberScrollState()
     val focusManager = LocalFocusManager.current
     val keyboard = LocalSoftwareKeyboardController.current
@@ -151,7 +160,7 @@ fun AddProductScreen(
         ) {
             Box(Modifier.fillMaxWidth().padding(horizontal = 18.dp)) {
                 ScreenHeader(
-                    tr("Add a cloth", "कपड़ा जोड़ें"),
+                    if (variantMode) tr("Add variant", "वेरिएंट जोड़ें") else tr("Add a cloth", "कपड़ा जोड़ें"),
                     onBack,
                     onClear = { showClearConfirmation = true },
                     clearEnabled = !saving && (name.isNotBlank() || sizeVariant.isNotBlank() || category.isNotBlank() ||
@@ -165,6 +174,7 @@ fun AddProductScreen(
                 imageLoader = { null },
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 18.dp).height(photoHeight),
                 selectedPhoto = photo,
+                uploading = loadingVariantPhoto,
                 onTakePhoto = onTakePhoto,
                 onChoosePhoto = onChoosePhoto
             )
@@ -188,7 +198,7 @@ fun AddProductScreen(
                     Modifier.fillMaxWidth().bringIntoViewRequester(sizeBringIntoView).onFocusChanged {
                         if (it.isFocused) bringFocusedFieldIntoView(sizeBringIntoView)
                     },
-                    label = { Text(tr("Size / variant (optional)", "साइज़ / वेरिएंट (वैकल्पिक)"), maxLines = 1) },
+                    label = { Text(if (variantMode) tr("Size / variant (required)", "साइज़ / वेरिएंट (ज़रूरी)") else tr("Size / variant (optional)", "साइज़ / वेरिएंट (वैकल्पिक)"), maxLines = 1) },
                     placeholder = { Text(tr("e.g. Size L, Maroon, Design 20", "जैसे साइज़ L, मरून, डिज़ाइन 20"), maxLines = 1) },
                     singleLine = true,
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
@@ -268,6 +278,11 @@ fun AddProductScreen(
                         },
                         enabled = canEnterPrice,
                         label = { Text(if (pricingUnit.isBlank()) tr("Cost price (₹)", "लागत कीमत (₹)") else tr("Cost / ${unitShort(pricingUnit)} ₹", "लागत / ${unitHindi(pricingUnit)} ₹"), maxLines = 1, fontSize = 13.sp) },
+                        trailingIcon = { PriceAssistantIcon(PriceTarget.COST, canEnterPrice && calculatePrice(price, "0", PriceTarget.COST) != null) {
+                            keyboard?.hide()
+                            focusManager.clearFocus()
+                            priceTarget = PriceTarget.COST
+                        } },
                         singleLine = true,
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal, imeAction = ImeAction.Next),
                         keyboardActions = KeyboardActions(onNext = { priceFocus.requestFocus() }),
@@ -279,6 +294,11 @@ fun AddProductScreen(
                         },
                         enabled = canEnterPrice,
                         label = { Text(if (pricingUnit.isBlank()) tr("Selling price (₹)", "विक्रय कीमत (₹)") else tr("Selling price / ${unitShort(pricingUnit)} ₹", "विक्रय मूल्य / ${unitHindi(pricingUnit)} ₹"), maxLines = 1, fontSize = 13.sp) },
+                        trailingIcon = { PriceAssistantIcon(PriceTarget.SELLING, canEnterPrice && calculatePrice(cost, "0", PriceTarget.SELLING) != null) {
+                            keyboard?.hide()
+                            focusManager.clearFocus()
+                            priceTarget = PriceTarget.SELLING
+                        } },
                         singleLine = true,
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal, imeAction = ImeAction.Done),
                         keyboardActions = KeyboardActions(onDone = { keyboard?.hide(); focusManager.clearFocus() }),
@@ -289,7 +309,7 @@ fun AddProductScreen(
         }
         Button(
             onClick = onSave,
-            enabled = !saving && name.isNotBlank() && category.isNotBlank() && unit.isNotBlank() && canEnterPrice && price.isNotBlank() && cost.isNotBlank() && validOpeningStock,
+            enabled = !saving && !loadingVariantPhoto && (!variantMode || sizeVariant.isNotBlank()) && name.isNotBlank() && category.isNotBlank() && unit.isNotBlank() && canEnterPrice && price.isNotBlank() && cost.isNotBlank() && validOpeningStock,
             modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(horizontal = 18.dp, vertical = 10.dp).height(58.dp),
             shape = RoundedCornerShape(16.dp)
         ) {
@@ -299,6 +319,7 @@ fun AddProductScreen(
                 when {
                     saving -> tr("Saving cloth…", "कपड़ा सहेज रहे हैं…")
                     !connected -> tr("Sign in to save", "सहेजने के लिए साइन इन करें")
+                    variantMode -> tr("Save variant", "वेरिएंट सहेजें")
                     else -> tr("Save cloth", "कपड़ा सहेजें")
                 },
                 fontSize = 19.sp,

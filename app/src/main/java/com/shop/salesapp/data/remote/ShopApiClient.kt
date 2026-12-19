@@ -217,7 +217,8 @@ class ShopApiClient(baseUrl: String) {
         fractionalQuantity: Boolean,
         unit: String,
         sizeVariant: String = "",
-        pricingUnit: String = unit
+        pricingUnit: String = unit,
+        unitCost: Int? = null
     ) {
         request("updateProduct", idToken, JSONObject()
             .put("sku", sku)
@@ -227,7 +228,7 @@ class ShopApiClient(baseUrl: String) {
             .put("fractionalQuantity", fractionalQuantity)
             .put("unit", unit)
             .put("pricingUnit", pricingUnit)
-            .put("sizeVariant", sizeVariant))
+            .put("sizeVariant", sizeVariant).apply { unitCost?.let { put("unitCost", it) } })
     }
 
     fun addStockAdjustment(idToken: String, sku: String, quantity: Double, reason: String) {

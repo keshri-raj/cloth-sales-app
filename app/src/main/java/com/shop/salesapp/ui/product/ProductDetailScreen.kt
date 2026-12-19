@@ -106,7 +106,8 @@ fun ProductDetailScreen(
     onAddStock: (Double, String, (Boolean) -> Unit) -> Unit,
     onDelete: () -> Unit,
     onProductQr: () -> Unit,
-    onEdit: (String, String, String, Int, Boolean, String, String, (Boolean) -> Unit) -> Unit,
+    onAddVariant: () -> Unit,
+    onEdit: (String, String, String, Int, Int?, Boolean, String, String, (Boolean) -> Unit) -> Unit,
     onBack: () -> Unit
 ) {
     var showEdit by remember(product.sku) { mutableStateOf(false) }
@@ -119,7 +120,23 @@ fun ProductDetailScreen(
     val qrBitmap = remember(product.sku) { createQrBitmap(product.sku).asImageBitmap() }
     Column(Modifier.fillMaxSize().padding(padding).padding(horizontal = 18.dp)) {
         Spacer(Modifier.height(8.dp))
-        ScreenHeader(tr("Item details", "कपड़े की जानकारी"), onBack)
+        ScreenHeader(
+            tr("Item details", "कपड़े की जानकारी"),
+            onBack,
+            trailingAction = {
+                Button(
+                    onClick = onAddVariant,
+                    enabled = connected,
+                    shape = RoundedCornerShape(12.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = Ink),
+                    contentPadding = PaddingValues(horizontal = 9.dp, vertical = 6.dp)
+                ) {
+                    Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(3.dp))
+                    Text(tr("Add variant", "वेरिएंट जोड़ें"), fontSize = 13.sp, maxLines = 1)
+                }
+            }
+        )
         Row(Modifier.fillMaxWidth()) {
             listOf(tr("Details", "जानकारी"), tr("History", "इतिहास")).forEachIndexed { index, label ->
                 Column(
@@ -234,9 +251,9 @@ fun ProductDetailScreen(
             product = product,
             saving = savingEdit,
             onDismiss = { if (!savingEdit) showEdit = false },
-            onSave = { name, sizeVariant, category, price, fractional, unit, priceUnit ->
+            onSave = { name, sizeVariant, category, price, cost, fractional, unit, priceUnit ->
                 savingEdit = true
-                onEdit(name, sizeVariant, category, price, fractional, unit, priceUnit) { success ->
+                onEdit(name, sizeVariant, category, price, cost, fractional, unit, priceUnit) { success ->
                     savingEdit = false
                     if (success) showEdit = false
                 }
@@ -327,12 +344,14 @@ fun EditClothDialog(
     product: Product,
     saving: Boolean,
     onDismiss: () -> Unit,
-    onSave: (String, String, String, Int, Boolean, String, String) -> Unit
+    onSave: (String, String, String, Int, Int?, Boolean, String, String) -> Unit
 ) {
     var name by remember(product.sku) { mutableStateOf(product.name) }
     var sizeVariant by remember(product.sku) { mutableStateOf(product.sizeVariant) }
     var category by remember(product.sku) { mutableStateOf(product.category) }
     var price by remember(product.sku) { mutableStateOf(product.price.toString()) }
+    var cost by remember(product.sku) { mutableStateOf(product.costPrice.toString()) }
+    var priceTarget by remember(product.sku) { mutableStateOf<PriceTarget?>(null) }
     var unit by remember(product.sku) { mutableStateOf(product.quantityUnit()) }
     var priceUnit by remember(product.sku) { mutableStateOf(product.priceUnit()) }
     var fractional by remember(product.sku) { mutableStateOf(product.fractionalQuantity) }
@@ -342,7 +361,7 @@ fun EditClothDialog(
         "KG" -> listOf("KG")
         else -> emptyList()
     }
-    val valid = name.isNotBlank() && category.isNotBlank() && (price.toIntOrNull() ?: -1) >= 0 && priceUnit in allowedPriceUnits
+    val valid = name.isNotBlank() && category.isNotBlank() && (price.toIntOrNull() ?: -1) >= 0 && (cost.toIntOrNull() ?: -1) >= 0 && priceUnit in allowedPriceUnits
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(tr("Edit cloth", "कपड़ा बदलें"), color = Ink, fontWeight = FontWeight.Bold) },
@@ -356,14 +375,20 @@ fun EditClothDialog(
                     singleLine = true
                 )
                 OutlinedTextField(category, { category = it }, modifier = Modifier.fillMaxWidth(), label = { Text(tr("Category", "श्रेणी")) }, singleLine = true)
-                OutlinedTextField(
-                    price,
-                    { price = it.filter(Char::isDigit) },
-                    modifier = Modifier.fillMaxWidth(),
-                    label = { Text(if (priceUnit == "PIECE") tr("Selling price (₹)", "बिक्री कीमत (₹)") else tr("Selling price / ${unitShort(priceUnit)} (₹)", "बिक्री कीमत / ${unitHindi(priceUnit)} (₹)")) },
-                    singleLine = true,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number)
-                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        cost, { cost = it.filter(Char::isDigit) }, modifier = Modifier.weight(1f),
+                        label = { Text(tr("Cost / ${unitShort(priceUnit)} ₹", "लागत / ${unitHindi(priceUnit)} ₹"), maxLines = 1, fontSize = 12.sp) },
+                        trailingIcon = { PriceAssistantIcon(PriceTarget.COST, !saving && priceUnit in allowedPriceUnits && calculatePrice(price, "0", PriceTarget.COST) != null) { priceTarget = PriceTarget.COST } },
+                        singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number)
+                    )
+                    OutlinedTextField(
+                        price, { price = it.filter(Char::isDigit) }, modifier = Modifier.weight(1f),
+                        label = { Text(tr("Selling / ${unitShort(priceUnit)} ₹", "विक्रय / ${unitHindi(priceUnit)} ₹"), maxLines = 1, fontSize = 12.sp) },
+                        trailingIcon = { PriceAssistantIcon(PriceTarget.SELLING, !saving && priceUnit in allowedPriceUnits && calculatePrice(cost, "0", PriceTarget.SELLING) != null) { priceTarget = PriceTarget.SELLING } },
+                        singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number)
+                    )
+                }
                 Text(tr("Sold in", "बेचने की इकाई"), color = Ink, fontWeight = FontWeight.SemiBold)
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     listOf("PIECE" to tr("Unit", "पीस"), "METRE" to tr("Metre", "मीटर"), "KG" to tr("Kg", "किलो")).forEach { (code, label) ->
@@ -401,12 +426,18 @@ fun EditClothDialog(
             }
         },
         confirmButton = {
-            TextButton(onClick = { onSave(name.trim(), sizeVariant.trim(), category.trim(), price.toIntOrNull() ?: 0, fractional, unit, priceUnit) }, enabled = valid && !saving) {
+            TextButton(onClick = { onSave(name.trim(), sizeVariant.trim(), category.trim(), price.toIntOrNull() ?: 0, cost.toIntOrNull()?.takeIf { it != product.costPrice }, fractional, unit, priceUnit) }, enabled = valid && !saving) {
                 Text(if (saving) tr("Saving…", "सहेज रहे हैं…") else tr("Save changes", "बदलाव सहेजें"))
             }
         },
         dismissButton = { TextButton(onClick = onDismiss, enabled = !saving) { Text(tr("Cancel", "रद्द करें")) } }
     )
+    priceTarget?.let { target ->
+        PriceAssistantDialog(target, if (target == PriceTarget.COST) price else cost, onDismiss = { priceTarget = null }) { result ->
+            if (target == PriceTarget.COST) cost = result else price = result
+            priceTarget = null
+        }
+    }
 }
 
 @Composable

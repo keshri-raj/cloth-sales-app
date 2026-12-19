@@ -27,6 +27,11 @@ object ProductImageCache {
         return bitmap
     }
 
+    fun loadBytes(context: Context, sku: String, imageId: String): ByteArray? {
+        if (sku.isBlank() || imageId.isBlank()) return null
+        return runCatching { imageFile(context, sku, imageId).readBytes() }.getOrNull()
+    }
+
     fun save(context: Context, sku: String, imageId: String, bytes: ByteArray): Bitmap? {
         if (sku.isBlank() || imageId.isBlank() || bytes.isEmpty()) return null
         val directory = File(context.filesDir, "product-images")

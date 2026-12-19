@@ -486,6 +486,8 @@ function updateProduct_(config, payload) {
   const sizeVariant = String(payload.sizeVariant || '').trim();
   const category = String(payload.category || 'Other').trim() || 'Other';
   const sellingPrice = Number(payload.sellingPrice);
+  const unitCost = payload.unitCost === undefined ? null : Number(payload.unitCost);
+  if (unitCost !== null && (!Number.isInteger(unitCost) || unitCost < 0)) throw apiError_('Enter a valid whole-rupee cost price.', 400);
   const unit = normalizedProductUnit_(payload.unit, payload.fractionalQuantity);
   const pricingUnit = normalizedPricingUnit_(payload.pricingUnit) || unit;
   const fractionalQuantity = payload.fractionalQuantity === true && unit !== 'PIECE';
@@ -511,6 +513,7 @@ function updateProduct_(config, payload) {
   setTableCell_(table, row._rowNumber, 'Size / Variant', sizeVariant);
   setTableCell_(table, row._rowNumber, 'Category', category);
   setTableCell_(table, row._rowNumber, 'Selling Price', sellingPrice);
+  if (unitCost !== null) setTableCell_(table, row._rowNumber, 'Unit Cost', unitCost);
   setTableCell_(table, row._rowNumber, 'Fractional Quantity', fractionalQuantity);
   setTableCell_(table, row._rowNumber, 'Unit', unit);
   setTableCell_(table, row._rowNumber, 'Pricing Unit', pricingUnit);
