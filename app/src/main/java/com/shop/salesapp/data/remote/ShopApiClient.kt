@@ -325,6 +325,36 @@ class ShopApiClient(baseUrl: String) {
             .put("requestId", returnRequest.requestId))
     }
 
+    fun procurementOverview(idToken: String): ProcurementOverview {
+        val result = request("procurementOverview", idToken, JSONObject())
+        val suppliers = result.optJSONArray("suppliers") ?: JSONArray()
+        val purchases = result.optJSONArray("purchases") ?: JSONArray()
+        return ProcurementOverview(
+            (0 until suppliers.length()).mapNotNull { i -> suppliers.optJSONObject(i)?.let {
+                Supplier(it.optString("id"), it.optString("name"), it.optString("phone"), it.optDouble("due", 0.0))
+            } },
+            (0 until purchases.length()).mapNotNull { i -> purchases.optJSONObject(i)?.let {
+                PurchaseSummary(it.optString("number"), it.optString("date"), it.optString("supplier"),
+                    it.optDouble("total", 0.0), it.optDouble("paid", 0.0), it.optDouble("due", 0.0), it.optInt("items"))
+            } }
+        )
+    }
+
+    fun createProcurement(idToken: String, purchase: PurchaseRequest): PurchaseResult {
+        val items = JSONArray(purchase.items.map { item ->
+            JSONObject().put("sku", item.sku).put("name", item.name).put("sizeVariant", item.sizeVariant)
+                .put("category", item.category).put("unit", item.unit).put("pricingUnit", item.pricingUnit)
+                .put("quantity", item.quantity).put("measureQuantity", item.measureQuantity)
+                .put("unitCost", item.unitCost).put("sellingPrice", item.sellingPrice).put("sourceSku", item.sourceSku)
+        })
+        val result = request("createProcurement", idToken, JSONObject()
+            .put("requestId", purchase.requestId)
+            .put("supplier", JSONObject().put("id", purchase.supplier.id).put("name", purchase.supplier.name).put("phone", purchase.supplier.phone))
+            .put("items", items).put("invoiceReference", purchase.invoiceReference)
+            .put("paid", purchase.paid).put("method", purchase.method))
+        return PurchaseResult(result.getString("number"), result.getDouble("total"), result.getDouble("due"))
+    }
+
     fun inventoryBatches(idToken: String, sku: String): List<InventoryBatch> {
         val rows = request("inventoryBatches", idToken, JSONObject().put("sku", sku)).optJSONArray("batches") ?: JSONArray()
         return (0 until rows.length()).mapNotNull { index ->

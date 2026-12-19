@@ -247,6 +247,7 @@ import com.shop.salesapp.ui.common.*
 import com.shop.salesapp.ui.home.ActionCard
 import com.shop.salesapp.ui.model.*
 import com.shop.salesapp.ui.product.*
+import com.shop.salesapp.ui.procurement.ProcurementScreen
 import com.shop.salesapp.ui.theme.*
 
 
@@ -683,7 +684,7 @@ internal fun SalesApp(operationScope: CoroutineScope) {
             selectedTab = when (destination) {
                 Screen.BillCenter, Screen.Bill, Screen.Bills -> 0
                 Screen.Customer, Screen.CustomerDetail, Screen.AddCustomer -> 1
-                Screen.ProductCenter, Screen.Search, Screen.Catalog, Screen.ProductDetail, Screen.AddProduct, Screen.PlaceOrder, Screen.OrderRequests, Screen.OrderRequestDetail -> 2
+                Screen.ProductCenter, Screen.Procurement, Screen.Search, Screen.Catalog, Screen.ProductDetail, Screen.AddProduct, Screen.PlaceOrder, Screen.OrderRequests, Screen.OrderRequestDetail -> 2
                 Screen.Payments, Screen.CollectPayment -> 3
                 else -> -1
             }
@@ -698,7 +699,7 @@ internal fun SalesApp(operationScope: CoroutineScope) {
         selectedTab = when (screen) {
             Screen.BillCenter, Screen.Bill, Screen.Bills -> 0
             Screen.Customer, Screen.CustomerDetail, Screen.AddCustomer -> 1
-            Screen.ProductCenter, Screen.Search, Screen.Catalog, Screen.ProductDetail, Screen.AddProduct, Screen.PlaceOrder, Screen.OrderRequests, Screen.OrderRequestDetail -> 2
+            Screen.ProductCenter, Screen.Procurement, Screen.Search, Screen.Catalog, Screen.ProductDetail, Screen.AddProduct, Screen.PlaceOrder, Screen.OrderRequests, Screen.OrderRequestDetail -> 2
             Screen.Payments, Screen.CollectPayment -> 3
             else -> -1
         }
@@ -1862,10 +1863,29 @@ internal fun SalesApp(operationScope: CoroutineScope) {
                         navigateTo(Screen.AddProduct)
                     },
                     onCatalog = { navigateTo(Screen.Catalog) },
+                    onProcurement = if (isAdministrator) ({ navigateTo(Screen.Procurement) }) else null,
                     onViewOrderRequests = { navigateTo(Screen.OrderRequests); syncOrderRequests() },
                     onCreateBillOrOrder = {
                         restoreBillDraft()
                         navigateTo(Screen.Bill)
+                    }
+                )
+                Screen.Procurement -> ProcurementScreen(
+                    padding = insets,
+                    products = products.toList(),
+                    loadOverview = {
+                        val token = idToken ?: error("Sign in before recording purchases.")
+                        withContext(Dispatchers.IO) { api.procurementOverview(token) }
+                    },
+                    savePurchase = { purchase ->
+                        val token = idToken ?: error("Sign in before recording purchases.")
+                        withContext(Dispatchers.IO) { api.createProcurement(token, purchase) }
+                    },
+                    onScan = { callback -> scanQr(callback) },
+                    onBack = { navigateBack() },
+                    onSaved = {
+                        syncProductsFromShop(showSuccess = false)
+                        navigateBack()
                     }
                 )
                 Screen.OrderRequests -> OrderRequestsScreen(

@@ -53,3 +53,9 @@ One SKU continues to identify a product variant. The administrator records the p
 Existing SKUs are initialized lazily using their current stock and catalogue cost. That baseline is an estimate because historic purchase batch costs may be unavailable. Legacy returns and cancellations use the recorded line COGS to estimate a restored batch's cost. New products start with a recorded opening batch. Do not manually edit stock or delete stock adjustments after activating batches: a mismatch between the inventory and batch ledger blocks allocations until reconciled. Existing measured-piece stock does not tell us total weight remaining; batch quantity is the piece count and its cost is per pricing unit. No manual batch selection is required during billing.
 
 Backend unit tests: `node --test apps-script/tests/inventory-batches.test.cjs`.
+
+### Procurement receipts
+
+The admin-only procurement workflow selects or creates a supplier, searches the full locally cached catalogue for similar existing variants, and adds existing or new SKUs to one receipt. The purchase record, lines, opening or additional batches, and initial supplier payment are written in the same locked Sheets transaction. Purchase Items contributes to the existing Purchased Qty formula; do not also add a Stock Adjustment for the same receipt. The supplier history displays initial paid and due amounts. A stable client request ID prevents duplicate receipt creation after a retry. The new supplier and supplier payment tabs plus additional purchase columns are created on first procurement API use. Supplier payment follow-up and procurement returns are separate workflows.
+
+Backend tests: `node --test apps-script/tests/*.test.cjs`.

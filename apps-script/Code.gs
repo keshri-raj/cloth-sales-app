@@ -19,11 +19,15 @@ const APP = {
     'Sales Items': ['Invoice #', 'Date', 'SKU', 'Product Name', 'Category', 'Quantity', 'Unit Price', 'Discount', 'Line Total', 'COGS', 'Gross Profit', 'Status', 'Unit', 'Pricing Unit', 'Measure Quantity'],
     'Sales Returns': ['Return ID', 'Date', 'Invoice #', 'Sales Item Row', 'Customer ID', 'Customer Name', 'Customer Phone', 'SKU', 'Product Name', 'Quantity Returned', 'Unit', 'Measure Quantity Returned', 'Pricing Unit', 'Unit Price', 'Return Amount', 'Settlement', 'Refund Method', 'Credit Issued', 'Reason', 'Processed By', 'Status', 'Client Request ID'],
     Payments: ['Payment ID', 'Date', 'Customer ID', 'Customer Phone', 'Invoice #', 'Amount', 'Payment Method', 'Received By', 'Notes', 'Receipt #', 'Client Request ID', 'Status'],
+    Suppliers: ['Supplier ID', 'Name', 'Phone', 'Created By'],
+    'Purchase Orders': ['PO #', 'Date', 'Supplier', 'Items', 'PO Total', 'Payment Status', 'Supplier ID', 'Invoice Reference', 'Amount Paid', 'Amount Due', 'Client Request ID', 'Created By'],
+    'Purchase Items': ['PO #', 'Date', 'SKU', 'Product Name', 'Category', 'Quantity', 'Unit Cost', 'Line Total', 'Unit', 'Pricing Unit', 'Measure Quantity', 'Batch ID'],
+    'Supplier Payments': ['Payment ID', 'Date', 'Supplier ID', 'PO #', 'Amount', 'Method', 'Recorded By'],
     'Price History': ['Change ID', 'Date', 'SKU', 'Old Cost', 'New Cost', 'Old Selling Price', 'New Selling Price', 'Changed By'],
     'Inventory Batches': ['Batch ID', 'Date', 'SKU', 'Quantity', 'Remaining Quantity', 'Unit', 'Pricing Unit', 'Unit Cost', 'Reference'],
     'Stock Adjustments': ['Adjustment ID', 'Date', 'SKU', 'Quantity Added', 'Reason', 'Adjusted By'],
   },
-  primaryKey: { 'Price History': 'Change ID', 'Inventory Batches': 'Batch ID', Inventory: 'SKU', Customers: 'Customer ID', 'Sales Invoices': 'Invoice #', 'Sales Items': 'Invoice #', 'Sales Returns': 'Return ID', Payments: 'Payment ID', 'Stock Adjustments': 'Adjustment ID' },
+  primaryKey: { Suppliers: 'Supplier ID', 'Purchase Orders': 'PO #', 'Purchase Items': 'PO #', 'Supplier Payments': 'Payment ID', 'Price History': 'Change ID', 'Inventory Batches': 'Batch ID', Inventory: 'SKU', Customers: 'Customer ID', 'Sales Invoices': 'Invoice #', 'Sales Items': 'Invoice #', 'Sales Returns': 'Return ID', Payments: 'Payment ID', 'Stock Adjustments': 'Adjustment ID' },
 };
 
 function doGet(event) {
@@ -85,6 +89,14 @@ function dispatchApi_(request) {
       case 'updateProduct':
         requireAdmin_(user);
         result = withWriteLock_(function () { return updateProduct_(config, payload, user.email); });
+        break;
+      case 'procurementOverview':
+        requireAdmin_(user);
+        result = withWriteLock_(function() { return procurementOverview_(config); });
+        break;
+      case 'createProcurement':
+        requireAdmin_(user);
+        result = withWriteLock_(function() { return createProcurement_(config, payload, user.email); });
         break;
       case 'inventoryBatches':
         requireAdmin_(user);
@@ -791,6 +803,153 @@ function listInventoryBatches_(config, sku) {
   return { batches: batches.map(function(b) { return { id: b.id, date: b.date, quantity: b.quantity, remaining: b.remaining, unitCost: b.unitCost, pricingUnit: b.pricingUnit, reference: b.reference }; }) };
 }
 
+/**
+ * A receipt can onboard new SKUs and replenish existing variants in the same
+ * locked transaction. Purchase Items increases stock; the batch ledger records
+ * acquisition cost without duplicating Stock Adjustments.
+ */
+function ensureProcurementSchema_(config) {
+  ['Suppliers', 'Purchase Orders', 'Purchase Items', 'Supplier Payments'].forEach(function(title) {
+    ensureInventoryLedgerSheet_(config, title);
+    ensureColumns_(config, title, APP.sheets[title]);
+  });
+}
+
+function procurementOverview_(config) {
+  ensureProcurementSchema_(config);
+  const tables = getTables_(config, ['Suppliers', 'Purchase Orders']);
+  return {
+    suppliers: tables.Suppliers.rows.map(function(row) {
+      const id = String(row['Supplier ID']);
+      const due = tables['Purchase Orders'].rows.filter(function(p) { return String(p['Supplier ID']) === id; })
+        .reduce(function(sum, p) { return sum + Number(p['Amount Due'] || 0); }, 0);
+      return { id: id, name: String(row.Name), phone: String(row.Phone || ''), due: batchCost_(due) };
+    }),
+    purchases: tables['Purchase Orders'].rows.map(function(row) {
+      return { number: String(row['PO #']), date: historyDate_(row.Date), supplier: String(row.Supplier || ''),
+        total: Number(row['PO Total'] || 0), paid: Number(row['Amount Paid'] || 0),
+        due: Number(row['Amount Due'] || 0), items: Number(row.Items || 0) };
+    }).reverse()
+  };
+}
+
+function createProcurement_(config, payload, userEmail) {
+  ensureProcurementSchema_(config);
+  const requestId = String(payload.requestId || '').trim();
+  if (!requestId || requestId.length > 120) throw apiError_('Purchase request is invalid.', 400);
+  const tables = getTables_(config, ['Suppliers', 'Purchase Orders', 'Purchase Items', 'Supplier Payments', 'Inventory', 'Inventory Batches']);
+  const orders = tables['Purchase Orders'];
+  const duplicate = orders.rows.find(function(row) { return String(row['Client Request ID']) === requestId; });
+  if (duplicate) return { number: String(duplicate['PO #']), total: Number(duplicate['PO Total']), due: Number(duplicate['Amount Due']), duplicate: true };
+  const inputs = payload.items;
+  if (!Array.isArray(inputs) || !inputs.length || inputs.length > 100) throw apiError_('Add between 1 and 100 purchase items.', 400);
+  const supplier = payload.supplier || {};
+  const suppliers = tables.Suppliers;
+  const plans = [], cells = [];
+  let supplierRow;
+  if (supplier.id) {
+    supplierRow = suppliers.rows.find(function(row) { return String(row['Supplier ID']) === String(supplier.id); });
+    if (!supplierRow) throw apiError_('Supplier no longer exists. Refresh suppliers.', 409);
+  } else {
+    const name = String(supplier.name || '').trim();
+    const phone = String(supplier.phone || '').trim();
+    if (!name || name.length > 120 || (phone && normalizedPhone_(phone).length < 8)) throw apiError_('Enter a valid supplier name and phone if available.', 400);
+    const normalizedName = name.toLowerCase();
+    if (suppliers.rows.some(function(row) { return String(row.Name).trim().toLowerCase() === normalizedName || (phone && normalizedPhone_(phone) === normalizedPhone_(row.Phone)); })) {
+      throw apiError_('Supplier already exists. Select the saved supplier.', 409);
+    }
+    supplierRow = { 'Supplier ID': newId_('SUP'), Name: name, Phone: phone, 'Created By': userEmail };
+    plans.push({ title: 'Suppliers', table: suppliers, rowNumber: nextFreeRow_(suppliers), record: supplierRow });
+  }
+  const inventory = tables.Inventory, batchTable = tables['Inventory Batches'];
+  const originalBatches = batchTable.rows.slice(), groups = {};
+  const number = newId_('PO');
+  const date = Utilities.formatDate(new Date(), APP.timeZone, 'yyyy-MM-dd HH:mm:ss');
+  const orderRow = nextFreeRow_(orders);
+  const itemTable = tables['Purchase Items'];
+  const itemRows = nextFreeRows_(itemTable, inputs.length);
+  const newProductRows = nextFreeRows_(inventory, inputs.filter(function(item) { return !String(item && item.sku || '').trim(); }).length);
+  let newProductIndex = 0, total = 0;
+  const identities = new Set(inventory.rows.map(function(row) { return String(row['Product Name'] || '').trim().toLowerCase() + '|' + String(row['Size / Variant'] || '').trim().toLowerCase(); }));
+  inputs.forEach(function(input, index) {
+    if (!input || typeof input !== 'object') throw apiError_('Invalid purchase item.', 400);
+    const sku = String(input.sku || '').trim();
+    const quantity = Number(input.quantity);
+    const cost = batchPrice_(input.unitCost);
+    if (input.unitCost === undefined || input.unitCost === null || input.unitCost === "" || cost > 100000000) throw apiError_("Enter a valid purchase cost.", 400);
+    if (!Number.isFinite(quantity) || quantity <= 0 || quantity > 100000 || Math.abs(quantity * 1000 - Math.round(quantity * 1000)) > 0.000001) throw apiError_('Enter a valid purchase quantity.', 400);
+    let product, batches;
+    if (sku) {
+      product = inventory.rows.find(function(row) { return String(row.SKU) === sku; });
+      if (!product) throw apiError_('Selected SKU no longer exists.', 409);
+      if (!groups[sku]) {
+        batches = batchState_({ rows: originalBatches }, sku);
+        ensureOpeningBatch_(batchTable, batches, product);
+        batches.filter(function(b) { return b.fresh; }).forEach(function(b) { batchTable.rows.push({ _rowNumber: b.row }); });
+        groups[sku] = batches;
+      }
+      batches = groups[sku];
+      if (input.unit !== productUnit_(product) || input.pricingUnit !== (normalizedPricingUnit_(product['Pricing Unit']) || productUnit_(product))) throw apiError_('Product units changed; refresh catalogue.', 409);
+    } else {
+      const name = String(input.name || '').trim(), variant = String(input.sizeVariant || '').trim(), category = String(input.category || '').trim();
+      const unit = String(input.unit || '').trim(), pricingUnit = String(input.pricingUnit || '').trim();
+      const sell = Number(input.sellingPrice);
+      const identity = name.toLowerCase() + '|' + variant.toLowerCase();
+      if (!name || name.length > 120 || variant.length > 80 || !category || category.length > 100 || !Number.isInteger(sell) || sell < 0 ||
+          !['PIECE', 'METRE', 'KG'].includes(unit) || !(unit === 'PIECE' ? ['PIECE','METRE','KG'] : [unit]).includes(pricingUnit)) {
+        throw apiError_('Enter name, category, valid units and selling price for the new SKU.', 400);
+      }
+      if (identities.has(identity)) throw apiError_('Product and variant already exist: ' + name + '. Use its existing SKU.', 409);
+      identities.add(identity);
+      const newSku = newId_('SKU');
+      const sourceProduct = input.sourceSku ? inventory.rows.find(function(row) { return String(row.SKU) === String(input.sourceSku); }) : null;
+      product = { SKU: newSku, 'Product Name': name, 'Size / Variant': variant, Category: category,
+        Supplier: String(supplierRow.Name), 'Unit Cost': cost, 'Selling Price': sell, 'Opening Stock': 0,
+        'Fractional Quantity': unit !== 'PIECE', Unit: unit, 'Pricing Unit': pricingUnit,
+        Availability: 'Available', 'Date Added': date.slice(0,10), 'Reorder Level': 0, 'Image ID': sourceProduct ? String(sourceProduct['Image ID'] || '') : '' };
+      plans.push({ title: 'Inventory', table: inventory, rowNumber: newProductRows[newProductIndex++], record: product });
+      batches = [];
+      groups[newSku] = batches;
+    }
+    const unit = productUnit_(product), pricingUnit = normalizedPricingUnit_(product['Pricing Unit']) || unit;
+    if (!fractionalQuantityEnabled_(product['Fractional Quantity']) && !Number.isInteger(quantity)) throw apiError_('Enter whole stock pieces.', 400);
+    const measure = pricingUnit === unit ? 0 : Number(input.measureQuantity);
+    const basis = pricingUnit === unit ? quantity : measure;
+    if (!Number.isFinite(basis) || basis <= 0 || basis > 100000 || Math.abs(basis * 1000 - Math.round(basis * 1000)) > 0.000001) throw apiError_('Enter the total purchase weight or length.', 400);
+    const lineTotal = batchCost_(basis * cost);
+    if (!Number.isFinite(lineTotal) || lineTotal < 0) throw apiError_('Invalid line total.', 400);
+    total = batchCost_(total + lineTotal);
+    const batch = addReceiptBatch_(batchTable, batches, product, quantity, cost, number);
+    batchTable.rows.push({ _rowNumber: batch.row });
+    plans.push({ title: 'Purchase Items', table: itemTable, rowNumber: itemRows[index], record: {
+      'PO #': number, Date: date, SKU: String(product.SKU), 'Product Name': String(product['Product Name']),
+      Category: String(product.Category), Quantity: quantity, 'Unit Cost': cost, 'Line Total': lineTotal,
+      Unit: unit, 'Pricing Unit': pricingUnit, 'Measure Quantity': measure || '', 'Batch ID': batch.id
+    } });
+  });
+  const paid = Number(payload.paid || 0), method = String(payload.method || '').trim();
+  if (!Number.isFinite(paid) || paid < 0 || paid > total || Math.abs(paid * 100 - Math.round(paid * 100)) > 0.000001 ||
+      (paid > 0 && !['Cash','UPI','Card','Bank transfer'].includes(method))) throw apiError_('Enter a valid paid amount and payment method.', 400);
+  const due = batchCost_(total - paid);
+  const reference = String(payload.invoiceReference || '').trim().slice(0,120);
+  plans.push({ title: 'Purchase Orders', table: orders, rowNumber: orderRow, record: {
+    'PO #': number, Date: date, Supplier: String(supplierRow.Name), Items: inputs.length, 'PO Total': total,
+    'Payment Status': due === 0 ? 'Paid' : paid === 0 ? 'Due' : 'Partial',
+    'Supplier ID': String(supplierRow['Supplier ID']), 'Invoice Reference': reference,
+    'Amount Paid': paid, 'Amount Due': due, 'Client Request ID': requestId, 'Created By': userEmail
+  } });
+  if (paid > 0) {
+    const payments = tables['Supplier Payments'];
+    plans.push({ title: payments.title, table: payments, rowNumber: nextFreeRow_(payments), record: {
+      'Payment ID': newId_('SPAY'), Date: date, 'Supplier ID': String(supplierRow['Supplier ID']), 'PO #': number,
+      Amount: paid, Method: method, 'Recorded By': userEmail
+    } });
+  }
+  Object.values(groups).forEach(function(batches) { batchWritePlans_(batchTable, batches, plans, cells); });
+  writeRecords_(config, plans, ['Suppliers', 'Purchase Orders', 'Purchase Items', 'Supplier Payments', 'Inventory', 'Inventory Batches'], cells);
+  return { number: number, total: total, due: due };
+}
+
 function addStockAdjustment_(config, payload, adminEmail) {
   ensureStockAdjustmentsSheet_(config);
   const sku = String(payload.sku || '').trim();
@@ -847,7 +1006,7 @@ function purchaseHistory_(config, sku) {
   const headers = (values[0] || []).map(function (v) { return String(v).trim().toLowerCase(); });
   const dateIndex = headers.findIndex(function (h) { return h === 'date' || h === 'purchase date'; });
   const statusIndex = headers.indexOf('status');
-  const referenceIndex = headers.findIndex(function (h) { return ['purchase #', 'purchase id', 'purchase number'].includes(h); });
+  const referenceIndex = headers.findIndex(function (h) { return ['po #', 'purchase #', 'purchase id', 'purchase number'].includes(h); });
   return values.slice(1).map(function (row, index) {
     const quantity = Number(row[5]);
     if (String(row[2] || '').trim() !== sku || !Number.isFinite(quantity) || quantity <= 0 ||
