@@ -67,6 +67,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.shop.salesapp.data.remote.Product
+import com.shop.salesapp.data.remote.InventoryBatch
 import com.shop.salesapp.data.remote.ProductHistoryEvent
 import com.shop.salesapp.data.remote.ShopInvoice
 import com.shop.salesapp.data.local.ProductImageCache
@@ -98,12 +99,13 @@ fun ProductDetailScreen(
     connected: Boolean,
     uploading: Boolean,
     imageLoader: suspend (String) -> ByteArray?,
+    loadBatches: suspend (String) -> List<InventoryBatch>,
     loadHistory: suspend (String) -> List<ProductHistoryEvent>,
     loadHistoryBill: suspend (String) -> ShopInvoice,
     onTakePhoto: () -> Unit,
     onChoosePhoto: () -> Unit,
     onAvailabilityChange: (Boolean) -> Unit,
-    onAddStock: (Double, String, (Boolean) -> Unit) -> Unit,
+    onAddStock: (Double, String, Double, (Boolean) -> Unit) -> Unit,
     onDelete: () -> Unit,
     onProductQr: () -> Unit,
     onAddVariant: () -> Unit,
@@ -115,7 +117,7 @@ fun ProductDetailScreen(
     var savingEdit by remember(product.sku) { mutableStateOf(false) }
     var showAddStock by remember(product.sku) { mutableStateOf(false) }
     var savingStock by remember(product.sku) { mutableStateOf(false) }
-    val pager = rememberPagerState(pageCount = { 2 })
+    val pager = rememberPagerState(pageCount = { if (isAdministrator) 3 else 2 })
     val scope = rememberCoroutineScope()
     val qrBitmap = remember(product.sku) { createQrBitmap(product.sku).asImageBitmap() }
     Column(Modifier.fillMaxSize().padding(padding).padding(horizontal = 18.dp)) {
@@ -138,7 +140,7 @@ fun ProductDetailScreen(
             }
         )
         Row(Modifier.fillMaxWidth()) {
-            listOf(tr("Details", "जानकारी"), tr("History", "इतिहास")).forEachIndexed { index, label ->
+            (listOf(tr("Details", "जानकारी"), tr("History", "इतिहास")) + if (isAdministrator) listOf(tr("Batches", "बैच")) else emptyList()).forEachIndexed { index, label ->
                 Column(
                     Modifier.weight(1f).clickable { scope.launch { pager.animateScrollToPage(index) } },
                     horizontalAlignment = Alignment.CenterHorizontally
@@ -152,6 +154,8 @@ fun ProductDetailScreen(
         HorizontalPager(state = pager, modifier = Modifier.weight(1f), reverseLayout = true) { page ->
           if (page == 1) {
             ProductHistoryPage(product, loadHistory, loadHistoryBill)
+          } else if (page == 2) {
+            InventoryBatchesPage(product, loadBatches)
           } else {
         Column(
             Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(bottom = 12.dp),
@@ -265,9 +269,9 @@ fun ProductDetailScreen(
             product = product,
             saving = savingStock,
             onDismiss = { if (!savingStock) showAddStock = false },
-            onSave = { quantity, reason ->
+            onSave = { quantity, reason, cost ->
                 savingStock = true
-                onAddStock(quantity, reason) { success ->
+                onAddStock(quantity, reason, cost) { success ->
                     savingStock = false
                     if (success) showAddStock = false
                 }
@@ -300,12 +304,14 @@ fun AddStockDialog(
     product: Product,
     saving: Boolean,
     onDismiss: () -> Unit,
-    onSave: (Double, String) -> Unit
+    onSave: (Double, String, Double) -> Unit
 ) {
     var quantity by remember(product.sku) { mutableStateOf("") }
     var reason by remember(product.sku) { mutableStateOf("Restock") }
+    var purchaseCost by remember(product.sku) { mutableStateOf(product.costPrice.toString()) }
+    val parsedCost = purchaseCost.toDoubleOrNull()
     val parsedQuantity = quantity.toDoubleOrNull()
-    val valid = parsedQuantity != null && parsedQuantity > 0 && parsedQuantity <= 100000 &&
+    val valid = parsedCost != null && parsedCost.isFinite() && parsedCost >= 0 && parsedQuantity != null && parsedQuantity > 0 && parsedQuantity <= 100000 &&
         (product.fractionalQuantity || parsedQuantity % 1.0 == 0.0)
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -322,6 +328,14 @@ fun AddStockDialog(
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal)
                 )
                 OutlinedTextField(
+                    value = purchaseCost,
+                    onValueChange = { value -> if (value.all { it.isDigit() || it == '.' } && value.count { it == '.' } <= 1) purchaseCost = value },
+                    modifier = Modifier.fillMaxWidth(),
+                    label = { Text(tr("Purchase cost / ${unitShort(product.priceUnit())} (₹)", "खरीद लागत / ${unitHindi(product.priceUnit())} (₹)")) },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal)
+                )
+                OutlinedTextField(
                     value = reason,
                     onValueChange = { reason = it },
                     modifier = Modifier.fillMaxWidth(),
@@ -331,7 +345,7 @@ fun AddStockDialog(
             }
         },
         confirmButton = {
-            TextButton(onClick = { onSave(parsedQuantity ?: 0.0, reason.trim().ifBlank { "Restock" }) }, enabled = valid && !saving) {
+            TextButton(onClick = { onSave(parsedQuantity ?: 0.0, reason.trim().ifBlank { "Restock" }, parsedCost ?: 0.0) }, enabled = valid && !saving) {
                 Text(if (saving) tr("Saving…", "सहेज रहे हैं…") else tr("Add stock", "स्टॉक जोड़ें"))
             }
         },

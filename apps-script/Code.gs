@@ -19,9 +19,11 @@ const APP = {
     'Sales Items': ['Invoice #', 'Date', 'SKU', 'Product Name', 'Category', 'Quantity', 'Unit Price', 'Discount', 'Line Total', 'COGS', 'Gross Profit', 'Status', 'Unit', 'Pricing Unit', 'Measure Quantity'],
     'Sales Returns': ['Return ID', 'Date', 'Invoice #', 'Sales Item Row', 'Customer ID', 'Customer Name', 'Customer Phone', 'SKU', 'Product Name', 'Quantity Returned', 'Unit', 'Measure Quantity Returned', 'Pricing Unit', 'Unit Price', 'Return Amount', 'Settlement', 'Refund Method', 'Credit Issued', 'Reason', 'Processed By', 'Status', 'Client Request ID'],
     Payments: ['Payment ID', 'Date', 'Customer ID', 'Customer Phone', 'Invoice #', 'Amount', 'Payment Method', 'Received By', 'Notes', 'Receipt #', 'Client Request ID', 'Status'],
+    'Price History': ['Change ID', 'Date', 'SKU', 'Old Cost', 'New Cost', 'Old Selling Price', 'New Selling Price', 'Changed By'],
+    'Inventory Batches': ['Batch ID', 'Date', 'SKU', 'Quantity', 'Remaining Quantity', 'Unit', 'Pricing Unit', 'Unit Cost', 'Reference'],
     'Stock Adjustments': ['Adjustment ID', 'Date', 'SKU', 'Quantity Added', 'Reason', 'Adjusted By'],
   },
-  primaryKey: { Inventory: 'SKU', Customers: 'Customer ID', 'Sales Invoices': 'Invoice #', 'Sales Items': 'Invoice #', 'Sales Returns': 'Return ID', Payments: 'Payment ID', 'Stock Adjustments': 'Adjustment ID' },
+  primaryKey: { 'Price History': 'Change ID', 'Inventory Batches': 'Batch ID', Inventory: 'SKU', Customers: 'Customer ID', 'Sales Invoices': 'Invoice #', 'Sales Items': 'Invoice #', 'Sales Returns': 'Return ID', Payments: 'Payment ID', 'Stock Adjustments': 'Adjustment ID' },
 };
 
 function doGet(event) {
@@ -82,7 +84,11 @@ function dispatchApi_(request) {
         break;
       case 'updateProduct':
         requireAdmin_(user);
-        result = withWriteLock_(function () { return updateProduct_(config, payload); });
+        result = withWriteLock_(function () { return updateProduct_(config, payload, user.email); });
+        break;
+      case 'inventoryBatches':
+        requireAdmin_(user);
+        result = listInventoryBatches_(config, String(payload.sku || '').trim());
         break;
       case 'addStockAdjustment':
         requireAdmin_(user);
@@ -431,16 +437,40 @@ function applyDeletionRequest_(config, requestRow, columns) {
     const invoice = invoices.rows.find(function (row) { return String(row['Invoice #'] || '').trim() === recordId; });
     if (!invoice) throw apiError_('That bill was not found.', 404);
     if (!isCancellationWithinDays_(invoice.Date, requestRow[columns['Created At']], 7)) throw apiError_('This bill cancellation request was not made within 7 days.', 409);
-    if (String(invoice.Status || '').toUpperCase() !== 'VOIDED') setTableCell_(invoices, invoice._rowNumber, 'Status', 'VOIDED');
-    const items = getTable_(config, 'Sales Items');
-    items.rows.filter(function (row) { return String(row['Invoice #'] || '').trim() === recordId && String(row.Status || '').toUpperCase() !== 'VOIDED'; }).forEach(function (row) {
-      setTableCell_(items, row._rowNumber, 'Status', 'VOIDED');
-    });
-    const payments = ensurePaymentsTable_(config);
-    payments.rows.filter(function (row) { return String(row['Invoice #'] || '').trim() === recordId && !isVoidedPayment_(row); }).forEach(function (row) {
-      setTableCell_(payments, row._rowNumber, 'Status', 'VOIDED');
-    });
-    writeRecords_(config, [], ['Sales Invoices', 'Sales Items', 'Inventory', 'Customers']);
+    if (String(invoice.Status || '').toUpperCase() !== 'VOIDED') {
+      const tables = getTables_(config, ['Sales Items', 'Sales Returns', 'Inventory', 'Inventory Batches', 'Payments']);
+      if (tables['Sales Returns'].rows.some(function(r) { return String(r['Invoice #']) === recordId && String(r.Status || '').toUpperCase() !== 'VOIDED'; })) {
+        throw apiError_('This bill has a return and cannot be cancelled. Review the returns first.', 409);
+      }
+      const items = tables['Sales Items'];
+      const batchTable = tables['Inventory Batches'];
+      const originalRows = batchTable.rows.slice();
+      const groups = {};
+      const plans = [], cells = [{ table: invoices, rowNumber: invoice._rowNumber, header: 'Status', value: 'VOIDED' }];
+      items.rows.filter(function(row) { return String(row['Invoice #'] || '').trim() === recordId && String(row.Status || '').toUpperCase() !== 'VOIDED'; }).forEach(function(row) {
+        const sku = String(row.SKU);
+        const product = tables.Inventory.rows.find(function(p) { return String(p.SKU) === sku; });
+        if (!product) throw apiError_('Original bill product is missing.', 409);
+        if (!groups[sku]) {
+          groups[sku] = batchState_({ rows: originalRows }, sku);
+          ensureOpeningBatch_(batchTable, groups[sku], product);
+          groups[sku].filter(function(b) { return b.fresh; }).forEach(function(b) { batchTable.rows.push({ _rowNumber: b.row }); });
+        }
+        const allocations = parseBatchAllocations_(row);
+        if (allocations.length) restoreBatchAllocations_(groups[sku], allocations);
+        else {
+          const restored = restoreLegacyBatch_(batchTable, groups[sku], product, row, Number(row.Quantity), 'Legacy bill cancellation');
+          batchTable.rows.push({ _rowNumber: restored.row });
+        }
+        cells.push({ table: items, rowNumber: row._rowNumber, header: 'Status', value: 'VOIDED' });
+      });
+      const payments = tables.Payments;
+      payments.rows.filter(function(row) { return String(row['Invoice #'] || '').trim() === recordId && !isVoidedPayment_(row); }).forEach(function(row) {
+        cells.push({ table: payments, rowNumber: row._rowNumber, header: 'Status', value: 'VOIDED' });
+      });
+      Object.values(groups).forEach(function(batches) { batchWritePlans_(batchTable, batches, plans, cells); });
+      writeRecords_(config, plans, ['Sales Invoices', 'Sales Items', 'Inventory', 'Customers', 'Payments', 'Inventory Batches'], cells);
+    }
   } else if (type === 'ORDER') {
     const sheet = SpreadsheetApp.openById(config.spreadsheetId).getSheetByName('Order Requests');
     if (!sheet || sheet.getLastRow() < 2) throw apiError_('That order request was not found.', 404);
@@ -480,7 +510,7 @@ function setProductAvailability_(config, payload) {
   return { sku: sku, available: available };
 }
 
-function updateProduct_(config, payload) {
+function updateProduct_(config, payload, adminEmail) {
   const sku = String(payload.sku || '').trim();
   const name = String(payload.name || '').trim();
   const sizeVariant = String(payload.sizeVariant || '').trim();
@@ -509,14 +539,43 @@ function updateProduct_(config, payload) {
       String(item['Size / Variant'] || '').trim().toLowerCase() === sizeVariant.toLowerCase();
   });
   if (duplicate) throw apiError_('That cloth name and size / variant already exist.', 409);
-  setTableCell_(table, row._rowNumber, 'Product Name', name);
-  setTableCell_(table, row._rowNumber, 'Size / Variant', sizeVariant);
-  setTableCell_(table, row._rowNumber, 'Category', category);
-  setTableCell_(table, row._rowNumber, 'Selling Price', sellingPrice);
-  if (unitCost !== null) setTableCell_(table, row._rowNumber, 'Unit Cost', unitCost);
-  setTableCell_(table, row._rowNumber, 'Fractional Quantity', fractionalQuantity);
-  setTableCell_(table, row._rowNumber, 'Unit', unit);
-  setTableCell_(table, row._rowNumber, 'Pricing Unit', pricingUnit);
+  const batchTable = getTable_(config, 'Inventory Batches');
+  const batches = batchState_(batchTable, sku);
+  const oldUnit = productUnit_(row);
+  const oldPriceUnit = normalizedPricingUnit_(row['Pricing Unit']) || oldUnit;
+  const unitChanged = oldUnit !== unit || oldPriceUnit !== pricingUnit;
+  if (unitChanged && batches.some(function(b) { return b.remaining > 0; })) {
+    throw apiError_('Cannot change the pricing or selling unit while a purchase batch has stock.', 409);
+  }
+  const plans = [], cells = [];
+  if (unitCost !== null && unitCost !== Number(row['Unit Cost'])) {
+    if (!unitChanged) ensureOpeningBatch_(batchTable, batches, row);
+    const sales = getTable_(config, 'Sales Items');
+    sales.rows.filter(function(r) { return String(r.SKU) === sku; }).forEach(function(r) {
+      if (r.COGS !== '' && Number.isFinite(Number(r.COGS))) cells.push({ table: sales, rowNumber: r._rowNumber, header: 'COGS', value: Number(r.COGS) });
+    });
+    batchWritePlans_(batchTable, batches, plans, cells);
+  }
+  const oldCost = Number(row['Unit Cost'] || 0);
+  const newCost = unitCost === null ? oldCost : unitCost;
+  const oldSelling = Number(row['Selling Price'] || 0);
+  if (oldCost !== newCost || oldSelling !== sellingPrice) {
+    const history = getTable_(config, 'Price History');
+    plans.push({ title: 'Price History', table: history, rowNumber: nextFreeRow_(history), record: {
+      'Change ID': newId_('PRICE'), Date: Utilities.formatDate(new Date(), APP.timeZone, 'yyyy-MM-dd HH:mm:ss'),
+      SKU: sku, 'Old Cost': oldCost, 'New Cost': newCost,
+      'Old Selling Price': oldSelling, 'New Selling Price': sellingPrice, 'Changed By': adminEmail
+    } });
+  }
+  const changes = {
+    'Product Name': name, 'Size / Variant': sizeVariant, Category: category,
+    'Selling Price': sellingPrice, 'Fractional Quantity': fractionalQuantity, Unit: unit, 'Pricing Unit': pricingUnit
+  };
+  if (unitCost !== null) changes['Unit Cost'] = unitCost;
+  Object.keys(changes).forEach(function(header) {
+    cells.push({ table: table, rowNumber: row._rowNumber, header: header, value: changes[header] });
+  });
+  writeRecords_(config, plans, ['Inventory', 'Inventory Batches', 'Sales Items', 'Price History'], cells);
   return { sku: sku, name: name, sizeVariant: sizeVariant, category: category, price: sellingPrice, fractionalQuantity: fractionalQuantity, unit: unit, pricingUnit: pricingUnit };
 }
 
@@ -531,21 +590,228 @@ function ensureStockAdjustmentsSheet_(config) {
   }
 }
 
+// A SKU has one current selling price, but each receipt keeps its purchase cost.
+// Quantities in the ledger are stock units; for measured pricing we distribute
+// the sale's actual total measure proportionally across the FIFO pieces.
+function ensureInventoryLedgerSheet_(config, title) {
+  const ss = SpreadsheetApp.openById(config.spreadsheetId);
+  let sheet = ss.getSheetByName(title);
+  if (!sheet) sheet = ss.insertSheet(title);
+  if (!sheet.getLastRow()) {
+    const headers = APP.sheets[title];
+    sheet.getRange(1, 1, 1, headers.length).setValues([headers]).setFontWeight('bold');
+    sheet.setFrozenRows(1);
+  }
+}
+
+/**
+ * Run once from the Apps Script editor after publishing the batch-aware API.
+ * Idempotent and serialized with normal stock/price/bill writes.
+ */
+function initializeInventoryBatches() {
+  return withWriteLock_(function () {
+    const config = config_(true);
+    ensureColumns_(config, 'Sales Items', ['Batch Allocations']);
+    ensureColumn_(config, 'Sales Returns', 'Cost Returned');
+    ensureColumn_(config, 'Stock Adjustments', 'Unit Cost');
+    const tables = getTables_(config, ['Inventory', 'Inventory Batches', 'Price History', 'Sales Items']);
+    const batchTable = tables['Inventory Batches'];
+    const originalRows = batchTable.rows.slice();
+    const plans = [], cells = [];
+    let seeded = 0;
+    tables.Inventory.rows.forEach(function(product) {
+      const batches = batchState_({ rows: originalRows }, String(product.SKU));
+      if (!batches.length) {
+        ensureOpeningBatch_(batchTable, batches, product);
+        batches.forEach(function(b) { batchTable.rows.push({ _rowNumber: b.row }); });
+        batchWritePlans_(batchTable, batches, plans, cells);
+        seeded++;
+      } else ensureOpeningBatch_(batchTable, batches, product);
+      cells.push({ table: tables.Inventory, rowNumber: product._rowNumber, header: 'Stock Value',
+        formula: batchStockValueFormula_(product._rowNumber) });
+    });
+    // Preserve the existing historical cost values at the migration boundary.
+    // Older receipts may not have exact purchase cost data, so this is the
+    // best available legacy snapshot rather than reconstructed FIFO costing.
+    if (seeded > 0) tables['Sales Items'].rows.forEach(function(row) {
+      if (!String(row['Batch Allocations'] || '').trim() && row.COGS !== '' && Number.isFinite(Number(row.COGS))) {
+        cells.push({ table: tables['Sales Items'], rowNumber: row._rowNumber, header: 'COGS', value: Number(row.COGS) });
+      }
+    });
+    writeRecords_(config, plans, ['Inventory Batches', 'Inventory', 'Sales Items'], cells);
+    const summary = { products: tables.Inventory.rows.length, seeded: seeded, existing: tables.Inventory.rows.length - seeded };
+    console.log(JSON.stringify(summary));
+    return summary;
+  });
+}
+
+function batchStockValueFormula_(row) {
+  return '=IF(A' + row + '="","",IF(AND(S' + row + '<>"",S' + row + '<>R' + row + '),"",SUMPRODUCT((\'Inventory Batches\'!$C$2:$C$1000=A' + row + ')*\'Inventory Batches\'!$E$2:$E$1000*\'Inventory Batches\'!$H$2:$H$1000)))';
+}
+
+function batchQuantity_(value) {
+  return Math.round(value * 1000) / 1000;
+}
+
+function batchCost_(value) {
+  return Math.round(value * 100) / 100;
+}
+
+function batchPrice_(value) {
+  const cost = Number(value);
+  if (!Number.isFinite(cost) || cost < 0) throw apiError_('Enter a valid purchase cost.', 400);
+  return cost;
+}
+
+function batchState_(table, sku) {
+  return table.rows.filter(function (r) { return String(r.SKU) === sku; })
+    .map(function (r) {
+      return { id: String(r['Batch ID']), row: r._rowNumber, date: String(r.Date || ''), sku: sku,
+        quantity: Number(r.Quantity), remaining: Number(r['Remaining Quantity']),
+        unit: String(r.Unit), pricingUnit: String(r['Pricing Unit']), unitCost: batchPrice_(r['Unit Cost']),
+        reference: String(r.Reference || ''), fresh: false, dirty: false };
+    }).sort(function (a,b) { return a.date.localeCompare(b.date) || a.row - b.row; });
+}
+
+function addReceiptBatch_(table, batches, product, quantity, cost, reference) {
+  const occupied = new Set(table.rows.map(function (r) { return r._rowNumber; }));
+  batches.forEach(function (b) { occupied.add(b.row); });
+  let row = 2;
+  while (occupied.has(row) && row <= APP.maxRows) row++;
+  if (row > APP.maxRows) throw apiError_('Inventory Batches is full. Ask the manager to extend it.', 409);
+  const unit = productUnit_(product);
+  const batch = { id: newId_('BAT'), row: row, date: Utilities.formatDate(new Date(), APP.timeZone, 'yyyy-MM-dd HH:mm:ss'),
+    sku: String(product.SKU), quantity: quantity, remaining: quantity, unit: unit,
+    pricingUnit: normalizedPricingUnit_(product['Pricing Unit']) || unit, unitCost: batchPrice_(cost),
+    reference: reference, fresh: true, dirty: true };
+  batches.push(batch);
+  return batch;
+}
+
+function ensureOpeningBatch_(table, batches, product) {
+  if (!batches.length) {
+    const stock = Number(product['Current Stock']);
+    if (!Number.isFinite(stock) || stock < 0) throw apiError_('Correct the product stock before enabling batches.', 409);
+    addReceiptBatch_(table, batches, product, stock, product['Unit Cost'], 'Opening balance (migration)');
+  }
+  const total = batchQuantity_(batches.reduce(function(sum,b) { return sum + b.remaining; },0));
+  if (Math.abs(total - Number(product['Current Stock'])) > 0.0001) {
+    throw apiError_('Batch stock does not match Inventory for ' + product['Product Name'] + '. Ask the manager to reconcile the stock.', 409);
+  }
+}
+
+function allocateFifo_(batches, quantity, pricedQuantity, unit, pricingUnit) {
+  let remaining = quantity;
+  const allocations = [];
+  if (!Number.isFinite(quantity) || quantity <= 0 || !Number.isFinite(pricedQuantity) || pricedQuantity <= 0) throw apiError_('Enter valid sale quantities.', 400);
+  if (batches.some(function(b) { return !Number.isFinite(b.remaining) || b.remaining < 0 || b.remaining > b.quantity + 0.0001; })) throw apiError_('Invalid batch balance. Ask the manager to reconcile the stock.', 409);
+  for (const batch of batches) {
+    if (remaining <= 0.0000001) break;
+    if (batch.remaining <= 0) continue;
+    if (batch.unit !== unit || batch.pricingUnit !== pricingUnit) throw apiError_('Batch units do not match this product. Ask the manager to correct the units.', 409);
+    const taken = Math.min(remaining, batch.remaining);
+    const measure = pricedQuantity * taken / quantity;
+    allocations.push({ batchId: batch.id, quantity: taken, pricedQuantity: measure, unitCost: batch.unitCost });
+    batch.remaining = batchQuantity_(batch.remaining - taken);
+    batch.dirty = true;
+    remaining = batchQuantity_(remaining - taken);
+  }
+  if (remaining > 0.0000001) throw apiError_('Not enough batch stock is available.', 409);
+  return allocations;
+}
+
+function allocationCost_(allocations) {
+  return batchCost_(allocations.reduce(function(sum,a) { return sum + a.pricedQuantity * a.unitCost; },0));
+}
+
+function parseBatchAllocations_(row) {
+  const raw = String(row['Batch Allocations'] || '');
+  if (!raw) return [];
+  const allocations = JSON.parse(raw);
+  if (!Array.isArray(allocations)) throw apiError_('Invalid saved batch allocation.', 500);
+  return allocations;
+}
+
+// A return releases the next portion of the original allocation. For measured
+// items, the original cost is reversed proportionally to the stock portion;
+// actual return weight is used for the refund, never for changing historical COGS.
+function sliceBatchAllocations_(allocations, skip, quantity) {
+  let remaining = quantity;
+  const result = [];
+  for (const a of allocations) {
+    const skipped = Math.min(skip, a.quantity);
+    skip = batchQuantity_(skip - skipped);
+    const take = Math.min(remaining, a.quantity - skipped);
+    if (take > 0.0000001) {
+      result.push({ batchId: a.batchId, quantity: take, pricedQuantity: a.pricedQuantity * take / a.quantity, unitCost: a.unitCost });
+      remaining = batchQuantity_(remaining - take);
+    }
+  }
+  if (remaining > 0.0000001) throw apiError_('Return exceeds the original batch allocation.', 409);
+  return result;
+}
+
+function restoreBatchAllocations_(batches, allocations) {
+  allocations.forEach(function (a) {
+    const batch = batches.find(function (b) { return b.id === a.batchId; });
+    if (!batch || batch.remaining + a.quantity > batch.quantity + 0.0001) throw apiError_('Could not restore the original inventory batch.', 409);
+    batch.remaining = batchQuantity_(batch.remaining + a.quantity);
+    batch.dirty = true;
+  });
+}
+
+function restoreLegacyBatch_(table, batches, product, line, quantity, reference) {
+  const basis = invoicePriceQuantity_(line.Quantity, line['Measure Quantity'], line.Unit || productUnit_(product), line['Pricing Unit'] || product['Pricing Unit']);
+  const cost = basis > 0 ? Number(line.COGS || 0) / basis : Number(product['Unit Cost'] || 0);
+  return addReceiptBatch_(table, batches, product, quantity, cost, reference);
+}
+
+function batchWritePlans_(table, batches, rows, cells) {
+  batches.forEach(function(b) {
+    if (!b.dirty) return;
+    if (b.fresh) rows.push({ title: table.title, table: table, rowNumber: b.row, record: {
+      'Batch ID': b.id, Date: b.date, SKU: b.sku, Quantity: b.quantity, 'Remaining Quantity': b.remaining,
+      Unit: b.unit, 'Pricing Unit': b.pricingUnit, 'Unit Cost': b.unitCost, Reference: b.reference
+    } });
+    else cells.push({ table: table, rowNumber: b.row, header: 'Remaining Quantity', value: b.remaining });
+  });
+}
+
+function listInventoryBatches_(config, sku) {
+  const tables = getTables_(config, ['Inventory', 'Inventory Batches']);
+  const product = tables.Inventory.rows.find(function(r) { return String(r.SKU) === sku; });
+  if (!product) throw apiError_('Product not found.', 404);
+  const batches = batchState_(tables['Inventory Batches'], sku);
+  if (!batches.length) {
+    const unit = productUnit_(product);
+    const stock = Number(product['Current Stock']);
+    return { batches: [{ id: 'opening', date: '', quantity: stock, remaining: stock, unitCost: Number(product['Unit Cost'] || 0), pricingUnit: normalizedPricingUnit_(product['Pricing Unit']) || unit, reference: 'Existing stock (estimated cost)' }] };
+  }
+  ensureOpeningBatch_(tables['Inventory Batches'], batches, product);
+  return { batches: batches.map(function(b) { return { id: b.id, date: b.date, quantity: b.quantity, remaining: b.remaining, unitCost: b.unitCost, pricingUnit: b.pricingUnit, reference: b.reference }; }) };
+}
+
 function addStockAdjustment_(config, payload, adminEmail) {
   ensureStockAdjustmentsSheet_(config);
   const sku = String(payload.sku || '').trim();
   const quantity = Number(payload.quantity);
   const reason = String(payload.reason || 'Restock').trim().slice(0, 200) || 'Restock';
-  if (!sku || !Number.isFinite(quantity) || quantity <= 0 || quantity > 100000) {
+  if (!sku || !Number.isFinite(quantity) || quantity <= 0 || quantity > 100000 || Math.abs(quantity * 1000 - Math.round(quantity * 1000)) > 0.000001) {
     throw apiError_('Enter a stock quantity greater than zero.', 400);
   }
-  const inventory = getTable_(config, 'Inventory');
+  ensureColumn_(config, 'Stock Adjustments', 'Unit Cost');
+  const tables = getTables_(config, ['Inventory', 'Inventory Batches', 'Stock Adjustments']);
+  const inventory = tables.Inventory;
   const product = inventory.rows.find(function (row) { return String(row.SKU || '').trim() === sku; });
   if (!product) throw apiError_('That cloth was not found in Shop.', 404);
   if (!fractionalQuantityEnabled_(product['Fractional Quantity']) && !Number.isInteger(quantity)) {
     throw apiError_('This cloth is counted in whole pieces. Enter a whole number.', 400);
   }
-  const table = getTable_(config, 'Stock Adjustments');
+  const table = tables['Stock Adjustments'];
+  const batchTable = tables['Inventory Batches'];
+  const batches = batchState_(batchTable, sku);
+  ensureOpeningBatch_(batchTable, batches, product);
+  const cost = batchPrice_(payload.unitCost === undefined ? product['Unit Cost'] : payload.unitCost);
   const record = {
     'Adjustment ID': newId_('STK'),
     Date: Utilities.formatDate(new Date(), APP.timeZone, 'yyyy-MM-dd HH:mm:ss'),
@@ -553,10 +819,12 @@ function addStockAdjustment_(config, payload, adminEmail) {
     'Quantity Added': quantity,
     Reason: reason,
     'Adjusted By': adminEmail,
+    'Unit Cost': cost,
   };
-  writeRecords_(config, [
-    { title: 'Stock Adjustments', table: table, rowNumber: nextFreeRow_(table), record: record },
-  ], ['Stock Adjustments', 'Inventory']);
+  addReceiptBatch_(batchTable, batches, product, quantity, cost, record['Adjustment ID']);
+  const plans = [{ title: 'Stock Adjustments', table: table, rowNumber: nextFreeRow_(table), record: record }], cells = [];
+  batchWritePlans_(batchTable, batches, plans, cells);
+  writeRecords_(config, plans, ['Stock Adjustments', 'Inventory', 'Inventory Batches'], cells);
   return { sku: sku, quantityAdded: quantity };
 }
 
@@ -630,6 +898,15 @@ function productHistory_(config, sku) {
       reference: String(r['Invoice #'] || ''), reason: String(r.Reason || '') });
   });
   Array.prototype.push.apply(events, purchaseHistory_(config, sku));
+  getTable_(config, 'Price History').rows.forEach(function(r) {
+    if (String(r.SKU) !== sku) return;
+    const oldCost = Number(r['Old Cost']), newCost = Number(r['New Cost']);
+    const oldSelling = Number(r['Old Selling Price']), newSelling = Number(r['New Selling Price']);
+    const notes = [];
+    if (oldCost !== newCost) notes.push('Cost: ₹' + oldCost + ' → ₹' + newCost);
+    if (oldSelling !== newSelling) notes.push('Selling: ₹' + oldSelling + ' → ₹' + newSelling);
+    events.push({ id: 'price:' + r['Change ID'], type: 'price', date: historyDate_(r.Date), quantity: 0, reason: notes.join(' · '), reference: String(r.Date || ''), customer: String(r['Changed By'] || '') });
+  });
   const opening = Number(product['Opening Stock'] || 0);
   if (opening > 0) events.push({ id: 'opening:' + sku, type: 'opening', date: historyDate_(product['Date Added']), quantity: opening });
   const current = Number(product['Current Stock']);
@@ -684,9 +961,10 @@ function partialReturn_(config, payload, userEmail) {
   if (!requestId || requestId.length > 120) throw apiError_('The return request is invalid. Try again.', 400);
 
   ensureSalesReturnsSheet_(config);
+  ensureColumn_(config, 'Sales Returns', 'Cost Returned');
   ensureColumn_(config, 'Sales Invoices', 'Status');
   ensureColumn_(config, 'Sales Items', 'Status');
-  const tables = getTables_(config, ['Sales Invoices', 'Sales Items', 'Inventory', 'Sales Returns', 'Payments']);
+  const tables = getTables_(config, ['Sales Invoices', 'Sales Items', 'Inventory', 'Sales Returns', 'Payments', 'Inventory Batches']);
   const duplicate = tables['Sales Returns'].rows.find(function (row) { return String(row['Client Request ID'] || '') === requestId; });
   if (duplicate) return { returnId: duplicate['Return ID'], amount: Number(duplicate['Return Amount'] || 0), creditIssued: Number(duplicate['Credit Issued'] || 0), duplicate: true };
   const invoice = tables['Sales Invoices'].rows.find(function (row) {
@@ -758,16 +1036,43 @@ function partialReturn_(config, payload, userEmail) {
   const retInvoiceColumn = columnLetter_(tables['Sales Returns'].headers.indexOf('Invoice #') + 1);
   const retStatusColumn = columnLetter_(tables['Sales Returns'].headers.indexOf('Status') + 1);
   const invoiceFormula = '=IF(A' + invoiceRowNumber + '="","",SUMIFS(\'Sales Items\'!$I$2:$I$1000,\'Sales Items\'!$A$2:$A$1000,A' + invoiceRowNumber + ',\'Sales Items\'!$L$2:$L$1000,"<>VOIDED")+IFERROR(L' + invoiceRowNumber + ',0)-SUMIFS(\'Sales Returns\'!$' + retAmountColumn + '$2:$' + retAmountColumn + '$1000,\'Sales Returns\'!$' + retInvoiceColumn + '$2:$' + retInvoiceColumn + '$1000,A' + invoiceRowNumber + ',\'Sales Returns\'!$' + retStatusColumn + '$2:$' + retStatusColumn + '$1000,"<>VOIDED"))';
-  const soldColumn = tables.Inventory.headers.indexOf('Sold Qty');
   const retSkuColumn = columnLetter_(tables['Sales Returns'].headers.indexOf('SKU') + 1);
   const retQtyColumn = columnLetter_(tables['Sales Returns'].headers.indexOf('Quantity Returned') + 1);
   const soldFormula = '=IF(A' + inventoryRowNumber + '="","",SUMIFS(\'Sales Items\'!$F$2:$F$1000,\'Sales Items\'!$C$2:$C$1000,A' + inventoryRowNumber + ',\'Sales Items\'!$L$2:$L$1000,"<>VOIDED")-SUMIFS(\'Sales Returns\'!$' + retQtyColumn + '$2:$' + retQtyColumn + '$1000,\'Sales Returns\'!$' + retSkuColumn + '$2:$' + retSkuColumn + '$1000,A' + inventoryRowNumber + ',\'Sales Returns\'!$' + retStatusColumn + '$2:$' + retStatusColumn + '$1000,"<>VOIDED"))';
-  writeRecords_(config, [rowPlan], ['Sales Returns']);
-  // Write the two formulas as formulas, not literal text values.
-  Sheets.Spreadsheets.batchUpdate({ requests: [
-    { updateCells: { range: { sheetId: tables['Sales Invoices'].sheetId, startRowIndex: invoiceRowNumber - 1, endRowIndex: invoiceRowNumber, startColumnIndex: invoiceTotalColumn, endColumnIndex: invoiceTotalColumn + 1 }, rows: [{ values: [{ userEnteredValue: { formulaValue: invoiceFormula } }] }], fields: 'userEnteredValue' } },
-    { updateCells: { range: { sheetId: tables.Inventory.sheetId, startRowIndex: inventoryRowNumber - 1, endRowIndex: inventoryRowNumber, startColumnIndex: soldColumn, endColumnIndex: soldColumn + 1 }, rows: [{ values: [{ userEnteredValue: { formulaValue: soldFormula } }] }], fields: 'userEnteredValue' } },
-  ] }, config.spreadsheetId);
+  const batchTable = tables['Inventory Batches'];
+  const batches = batchState_(batchTable, String(line.SKU));
+  ensureOpeningBatch_(batchTable, batches, product);
+  const originalAllocations = parseBatchAllocations_(line);
+  let restoredCost;
+  if (originalAllocations.length) {
+    const returnedAllocations = sliceBatchAllocations_(originalAllocations, returnedQuantity, quantity);
+    restoreBatchAllocations_(batches, returnedAllocations);
+    restoredCost = allocationCost_(returnedAllocations);
+  } else {
+    restoreLegacyBatch_(batchTable, batches, product, line, quantity, returnId);
+    restoredCost = batchCost_(Number(line.COGS || 0) * quantity / soldQuantity);
+  }
+  record['Cost Returned'] = restoredCost;
+  const batchPlans = [rowPlan], batchCells = [];
+  tables['Sales Returns'].rows.filter(function(r) {
+    return String(r['Invoice #']) === invoiceNumber && r['Cost Returned'] === '' && String(r.Status || '').toUpperCase() !== 'VOIDED';
+  }).forEach(function(r) {
+    const original = tables['Sales Items'].rows.find(function(item) { return item._rowNumber === Number(r['Sales Item Row']) && String(item['Invoice #']) === invoiceNumber; });
+    if (!original || Number(original.Quantity) <= 0) return;
+    batchCells.push({ table: tables['Sales Returns'], rowNumber: r._rowNumber, header: 'Cost Returned',
+      value: batchCost_(Number(original.COGS || 0) * Number(r['Quantity Returned']) / Number(original.Quantity)) });
+  });
+  batchWritePlans_(batchTable, batches, batchPlans, batchCells);
+  const costColumn = columnLetter_(tables['Sales Returns'].headers.indexOf('Cost Returned') + 1);
+  const grossProfitFormula = formulasForRow_('Sales Invoices', invoiceRowNumber, tables['Sales Invoices'].headers)['Gross Profit'].slice(0, -1) +
+    "-SUMIFS('Sales Returns'!$" + retAmountColumn + "$2:$" + retAmountColumn + "$1000,'Sales Returns'!$" + retInvoiceColumn + "$2:$" + retInvoiceColumn + "$1000,A" + invoiceRowNumber + ",'Sales Returns'!$" + retStatusColumn + "$2:$" + retStatusColumn + "$1000,\"<>VOIDED\")" +
+    "+SUMIFS('Sales Returns'!$" + costColumn + "$2:$" + costColumn + "$1000,'Sales Returns'!$" + retInvoiceColumn + "$2:$" + retInvoiceColumn + "$1000,A" + invoiceRowNumber + ",'Sales Returns'!$" + retStatusColumn + "$2:$" + retStatusColumn + "$1000,\"<>VOIDED\"))";
+  batchCells.push(
+    { table: tables['Sales Invoices'], rowNumber: invoiceRowNumber, header: 'Gross Profit', formula: grossProfitFormula },
+    { table: tables['Sales Invoices'], rowNumber: invoiceRowNumber, header: 'Invoice Total', formula: invoiceFormula },
+    { table: tables.Inventory, rowNumber: inventoryRowNumber, header: 'Sold Qty', formula: soldFormula }
+  );
+  writeRecords_(config, batchPlans, ['Sales Returns', 'Inventory Batches', 'Sales Invoices', 'Inventory'], batchCells);
   SpreadsheetApp.flush();
   return { returnId: returnId, amount: returnAmount, creditIssued: creditIssued, invoiceNumber: invoiceNumber, sku: String(line.SKU || '') };
 }
@@ -854,7 +1159,7 @@ function voidOrphanedSalesItems_(config) {
   const statusColumn = items.headers.indexOf('Status');
   const requests = items.rows.filter(function (row) {
     return String(row.Status || '').toUpperCase() !== 'VOIDED' &&
-      !activeInvoices.has(String(row['Invoice #'] || '').trim());
+      !activeInvoices.has(String(row['Invoice #'] || '').trim()) && !String(row['Batch Allocations'] || '').trim();
   }).map(function (row) {
     return { updateCells: {
       range: { sheetId: items.sheetId, startRowIndex: row._rowNumber - 1, endRowIndex: row._rowNumber, startColumnIndex: statusColumn, endColumnIndex: statusColumn + 1 },
@@ -1722,7 +2027,10 @@ function createProduct_(config, payload) {
   const dateAdded = Utilities.formatDate(new Date(), APP.timeZone, 'yyyy-MM-dd');
   const imageId = saveProductImage_(String(payload.imageBase64 || ''), sku);
   const rowNumber = nextFreeRow_(table);
-  writeRecords_(config, [{
+  const batchTable = getTable_(config, 'Inventory Batches');
+  const batches = [];
+  addReceiptBatch_(batchTable, batches, { SKU: sku, Unit: unit, 'Pricing Unit': pricingUnit, 'Fractional Quantity': fractionalQuantity }, stock, unitCost, 'Opening stock');
+  const plans = [{
     title: 'Inventory', table: table, rowNumber: rowNumber,
     record: {
       SKU: sku,
@@ -1741,7 +2049,9 @@ function createProduct_(config, payload) {
       'Image ID': imageId,
       Availability: 'Available',
     },
-  }], ['Inventory']);
+  }], cells = [];
+  batchWritePlans_(batchTable, batches, plans, cells);
+  writeRecords_(config, plans, ['Inventory', 'Inventory Batches'], cells);
   return { sku: sku, name: name, sizeVariant: sizeVariant, dateAdded: dateAdded, price: sellingPrice, costPrice: unitCost, stock: stock, imageId: imageId, fractionalQuantity: fractionalQuantity, unit: unit, pricingUnit: pricingUnit, qrValue: sku };
 }
 
@@ -1776,9 +2086,9 @@ function createInvoice_(config, payload, userEmail, editingInvoiceNumber) {
   ensureSalesReturnsSheet_(config);
   // These are line-level fields; make sure the live Shop schema is ready before
   // reading headers or reserving rows for a measured-price sale.
-  ensureColumns_(config, 'Sales Items', ['Status', 'Unit', 'Pricing Unit', 'Measure Quantity']);
+  ensureColumns_(config, 'Sales Items', ['Status', 'Unit', 'Pricing Unit', 'Measure Quantity', 'Batch Allocations']);
   ensureColumns_(config, 'Sales Invoices', ['Miscellaneous Extra']);
-  const tables = getTables_(config, ['Inventory', 'Customers', 'Sales Invoices', 'Sales Items', 'Payments', 'Sales Returns']);
+  const tables = getTables_(config, ['Inventory', 'Customers', 'Sales Invoices', 'Sales Items', 'Payments', 'Sales Returns', 'Inventory Batches']);
   const inventory = tables.Inventory;
   const customers = tables.Customers;
   const invoices = tables['Sales Invoices'];
@@ -1813,6 +2123,29 @@ function createInvoice_(config, payload, userEmail, editingInvoiceNumber) {
     plans.push({ title: 'Customers', table: customers, rowNumber: customerRow, record: customerRecord });
   }
 
+  const batchTable = tables['Inventory Batches'];
+  const allBatchGroups = {};
+  const originalRows = batchTable.rows.slice();
+  function batchesFor(product) {
+    const sku = String(product.SKU);
+    if (allBatchGroups[sku]) return allBatchGroups[sku];
+    const batches = batchState_({ rows: originalRows }, sku);
+    ensureOpeningBatch_(batchTable, batches, product);
+    allBatchGroups[sku] = batches;
+    batches.filter(function(b) { return b.fresh; }).forEach(function(b) { batchTable.rows.push({ _rowNumber: b.row }); });
+    return batches;
+  }
+  oldActiveItems.forEach(function(row) {
+    const product = inventory.rows.find(function(p) { return String(p.SKU) === String(row.SKU); });
+    if (!product) throw apiError_('Original bill product is missing.', 409);
+    const batches = batchesFor(product);
+    const allocations = parseBatchAllocations_(row);
+    if (allocations.length) restoreBatchAllocations_(batches, allocations);
+    else {
+      const restored = restoreLegacyBatch_(batchTable, batches, product, row, Number(row.Quantity), 'Legacy bill edit');
+      batchTable.rows.push({ _rowNumber: restored.row });
+    }
+  });
   const resolvedLines = items.map(function (item) {
     const product = inventory.rows.find(function (row) { return String(row.SKU) === String(item.sku); });
     if (!product) throw apiError_('Cloth ' + item.sku + ' was not found. Remove it from the bill and add it again.', 400);
@@ -1860,7 +2193,9 @@ function createInvoice_(config, payload, userEmail, editingInvoiceNumber) {
       throw apiError_('Enter the total ' + (pricingUnit === 'KG' ? 'weight in kg' : pricingUnit === 'METRE' ? 'length in metres' : 'priced quantity') + ' for ' + product['Product Name'] + '.', 400);
     }
     if (!Number.isFinite(discount) || discount < 0 || discount > unitPrice * pricedQuantity) throw apiError_('Discount must be between zero and the item total.', 400);
+    const batchAllocations = allocateFifo_(batchesFor(product), quantity, pricedQuantity, unit, pricingUnit);
     return {
+      batchAllocations: batchAllocations, batchCost: allocationCost_(batchAllocations),
       sku: String(product.SKU), name: String(product['Product Name']), category: String(product.Category || ''),
       quantity: quantity, measureQuantity: pricingUnit !== unit ? measureQuantity : 0, pricingUnit: pricingUnit,
       fractionalQuantity: fractionalAllowed, unit: unit, unitPrice: unitPrice, unitCost: unitCostValue, discount: discount,
@@ -1906,9 +2241,9 @@ function createInvoice_(config, payload, userEmail, editingInvoiceNumber) {
   const merchandiseTotal = subtotal - billDiscount;
   const total = merchandiseTotal + miscellaneousExtra;
   if (!Number.isFinite(total) || total <= 0) throw apiError_('The bill total must be greater than zero. Check the item prices and discounts.', 400);
-  const combinedCost = resolvedLines.reduce(function (sum, line) { return sum + invoicePriceQuantity_(line.quantity, line.measureQuantity, line.unit, line.pricingUnit) * line.unitCost; }, 0);
+  const combinedCost = resolvedLines.reduce(function (sum, line) { return sum + line.batchCost; }, 0);
   if (merchandiseTotal + 0.000001 < combinedCost) {
-    throw apiError_('Discount is too high. The bill total cannot be below the combined purchase cost of the items.', 400);
+    throw apiError_('The bill total cannot be below the FIFO purchase cost of the items (₹' + batchCost_(combinedCost) + '). Review the selling prices or discount.', 400);
   }
   if (!String(customer['Customer Name'] || name || '').trim()) throw apiError_('Enter the customer name before saving this bill.', 400);
   const submittedPayments = Array.isArray(payload.payments) ? payload.payments : [];
@@ -1971,7 +2306,7 @@ function createInvoice_(config, payload, userEmail, editingInvoiceNumber) {
     resolvedLines.forEach(function (line, index) {
       plans.push({
         title: 'Sales Items', table: salesItems, rowNumber: salesRows[index],
-        record: { 'Invoice #': number, SKU: line.sku, Quantity: line.quantity, 'Unit Price': line.unitPrice, Discount: line.discount, Status: 'ACTIVE', Unit: line.unit, 'Pricing Unit': line.pricingUnit, 'Measure Quantity': line.measureQuantity || '' },
+        record: { 'Invoice #': number, SKU: line.sku, Quantity: line.quantity, 'Unit Price': line.unitPrice, Discount: line.discount, Status: 'ACTIVE', Unit: line.unit, 'Pricing Unit': line.pricingUnit, 'Measure Quantity': line.measureQuantity || '', 'Batch Allocations': JSON.stringify(line.batchAllocations), COGS: line.batchCost },
       });
     });
     paymentParts.forEach(function (part, index) {
@@ -2004,7 +2339,8 @@ function createInvoice_(config, payload, userEmail, editingInvoiceNumber) {
         if (invoices.headers.indexOf(entry[0]) >= 0) cellPlans.push({ table: invoices, rowNumber: invoiceRow, header: entry[0], value: entry[1] });
       });
     }
-    writeRecords_(config, plans, ['Inventory', 'Customers', 'Sales Invoices', 'Sales Items', 'Payments'], cellPlans);
+    Object.values(allBatchGroups).forEach(function(batches) { batchWritePlans_(batchTable, batches, plans, cellPlans); });
+    writeRecords_(config, plans, ['Inventory', 'Customers', 'Sales Invoices', 'Sales Items', 'Payments', 'Inventory Batches'], cellPlans);
     const paymentBreakdown = paymentParts.reduce(function (map, payment) { map[payment.method] = (map[payment.method] || 0) + payment.amount; return map; }, {});
     return { invoiceNumber: number, customer: customerSummary, items: resolvedLines, subtotal: subtotal, discount: billDiscount, miscellaneousExtra: miscellaneousExtra, total: total, paid: amountReceived, due: due, paymentMode: savedPaymentMode === 'Credit' ? 'Credit' : paymentMode === 'Split' ? 'Split' : paymentMethod, paymentBreakdown: paymentBreakdown, pdfUrl: '' };
   } catch (error) {
@@ -2022,6 +2358,7 @@ function getTables_(config, requestedTitles) {
   titles.forEach(function (title) {
     if (!APP.sheets[title]) throw apiError_('Unsupported sheet tab: ' + title, 500);
     if (title === 'Stock Adjustments') ensureStockAdjustmentsSheet_(config);
+    if (title === 'Inventory Batches' || title === 'Price History') ensureInventoryLedgerSheet_(config, title);
     if (title === 'Sales Returns') ensureSalesReturnsSheet_(config);
     if (title === 'Inventory') {
       ensureSalesReturnsSheet_(config);
@@ -2093,7 +2430,7 @@ function writeRecords_(config, rowPlans, affectedTables, cellPlans) {
     const formulas = formulasForRow_(plan.title, plan.rowNumber, plan.table.headers);
     Object.keys(formulas).forEach(function (header) {
       const columnIndex = plan.table.headers.indexOf(header);
-      if (columnIndex < 0) return;
+      if (columnIndex < 0 || (header === 'COGS' && Object.prototype.hasOwnProperty.call(plan.record, header))) return;
       requests.push({
         updateCells: {
           range: { sheetId: plan.table.sheetId, startRowIndex: plan.rowNumber - 1, endRowIndex: plan.rowNumber, startColumnIndex: columnIndex, endColumnIndex: columnIndex + 1 },
@@ -2106,7 +2443,7 @@ function writeRecords_(config, rowPlans, affectedTables, cellPlans) {
   (cellPlans || []).forEach(function (plan) {
     const columnIndex = plan.table.headers.indexOf(plan.header);
     if (columnIndex < 0) throw apiError_('Shop is missing the ' + plan.header + ' column.', 500);
-    requests.push(updateCellsRequest_(plan.table, plan.rowNumber, columnIndex, columnIndex + 1, [{ userEnteredValue: cellValue_(plan.value) }]));
+    requests.push(updateCellsRequest_(plan.table, plan.rowNumber, columnIndex, columnIndex + 1, [{ userEnteredValue: plan.formula ? { formulaValue: plan.formula } : cellValue_(plan.value) }]));
   });
   if (requests.length) Sheets.Spreadsheets.batchUpdate({ requests: requests }, config.spreadsheetId);
 }
@@ -2144,7 +2481,7 @@ function formulasForRow_(title, row, headers) {
     'Purchased Qty': '=IF(A' + row + '="","",SUMIFS(\'Purchase Items\'!$F$2:$F$1000,\'Purchase Items\'!$C$2:$C$1000,A' + row + '))',
     'Sold Qty': '=IF(A' + row + '="","",SUMIFS(\'Sales Items\'!$F$2:$F$1000,\'Sales Items\'!$C$2:$C$1000,A' + row + ',\'Sales Items\'!$L$2:$L$1000,"<>VOIDED")-SUMIFS(\'Sales Returns\'!$J$2:$J$1000,\'Sales Returns\'!$H$2:$H$1000,A' + row + ',\'Sales Returns\'!$U$2:$U$1000,"<>VOIDED"))',
     'Current Stock': '=IF(A' + row + '="","",G' + row + '+I' + row + '-J' + row + '+SUMIFS(\'Stock Adjustments\'!$D$2:$D$1000,\'Stock Adjustments\'!$C$2:$C$1000,A' + row + '))',
-    'Stock Value': '=IF(A' + row + '="","",IF(S' + row + '<>"","",K' + row + '*E' + row + '))',
+    'Stock Value': batchStockValueFormula_(row),
     'Stock Status': '=IF(A' + row + '="","",IF(K' + row + '<=0,"Out of Stock",IF(K' + row + '<=H' + row + ',"Low Stock","OK")))',
   };
   if (title === 'Customers') return {

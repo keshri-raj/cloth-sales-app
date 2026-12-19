@@ -47,6 +47,10 @@ data class CreatedInvoice(
     val paymentBreakdown: Map<String, Int> = emptyMap()
 )
 data class InvoicePdf(val fileName: String, val mimeType: String, val bytes: ByteArray)
+data class InventoryBatch(
+    val id: String, val date: String, val quantity: Double, val remaining: Double,
+    val unitCost: Double, val pricingUnit: String, val reference: String
+)
 data class ProductHistoryEvent(
     val id: String, val type: String, val date: String, val quantity: Double,
     val customer: String = "", val invoiceNumber: String = "", val reason: String = "",
@@ -231,11 +235,12 @@ class ShopApiClient(baseUrl: String) {
             .put("sizeVariant", sizeVariant).apply { unitCost?.let { put("unitCost", it) } })
     }
 
-    fun addStockAdjustment(idToken: String, sku: String, quantity: Double, reason: String) {
+    fun addStockAdjustment(idToken: String, sku: String, quantity: Double, reason: String, unitCost: Double) {
         request("addStockAdjustment", idToken, JSONObject()
             .put("sku", sku)
             .put("quantity", quantity)
-            .put("reason", reason))
+            .put("reason", reason)
+            .put("unitCost", unitCost))
     }
 
     private fun JSONObject.toDeletionRequest() = DeletionRequest(
@@ -318,6 +323,15 @@ class ShopApiClient(baseUrl: String) {
             .put("refundMethod", returnRequest.refundMethod)
             .put("reason", returnRequest.reason)
             .put("requestId", returnRequest.requestId))
+    }
+
+    fun inventoryBatches(idToken: String, sku: String): List<InventoryBatch> {
+        val rows = request("inventoryBatches", idToken, JSONObject().put("sku", sku)).optJSONArray("batches") ?: JSONArray()
+        return (0 until rows.length()).mapNotNull { index ->
+            val row = rows.optJSONObject(index) ?: return@mapNotNull null
+            InventoryBatch(row.optString("id"), row.optString("date"), row.optDouble("quantity"),
+                row.optDouble("remaining"), row.optDouble("unitCost"), row.optString("pricingUnit"), row.optString("reference"))
+        }
     }
 
     fun productHistory(idToken: String, sku: String): List<ProductHistoryEvent> {

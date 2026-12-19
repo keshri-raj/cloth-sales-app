@@ -8,6 +8,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -61,16 +62,16 @@ fun ProductHistoryPage(
     val cutoff = if (days > 0) LocalDate.now(ZoneId.of("Asia/Kolkata")).minusDays(days.toLong() - 1).toString() else ""
     val visible = events.filter {
         (filter == "all" || (filter == "sale" && it.type == "sale") ||
-            (filter == "restock" && it.type in setOf("restock", "opening"))) &&
+            (filter == "restock" && it.type in setOf("restock", "opening")) || (filter == "price" && it.type == "price")) &&
             (cutoff.isEmpty() || (it.date.isNotEmpty() && it.date >= cutoff))
     }
     Column(Modifier.fillMaxSize().padding(horizontal = 4.dp)) {
         Text(tr("Stock history", "स्टॉक का इतिहास"), color = Ink, fontSize = 23.sp, fontWeight = FontWeight.Bold)
         Text("${product.name} · ${formatQuantity(product.stock)} ${unitShort(product.quantityUnit())}",
             color = Muted, fontSize = 15.sp)
-        Row(Modifier.fillMaxWidth().padding(top = 10.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        Row(Modifier.fillMaxWidth().padding(top = 10.dp).horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             listOf("all" to tr("All", "सभी"), "sale" to tr("Sales", "बिक्री"),
-                "restock" to tr("Restock", "री-स्टॉक")).forEach { (value, label) ->
+                "restock" to tr("Restock", "री-स्टॉक"), "price" to tr("Price changes", "कीमत बदलाव")).forEach { (value, label) ->
                 FilterChip(selected = filter == value, onClick = { filter = value }, label = { Text(label) })
             }
         }
@@ -104,6 +105,8 @@ fun ProductHistoryPage(
                         "sale" -> tr("Sold", "बिका")
                         "restock" -> tr("Restocked", "री-स्टॉक")
                         "opening" -> tr("Opening stock", "शुरुआती स्टॉक")
+                        "price" -> tr("Price changed", "कीमत बदली")
+                        "return" -> tr("Returned", "वापस")
                         else -> tr("Stock adjustment", "स्टॉक समायोजन")
                     }
                     val click = sale && event.invoiceNumber.isNotBlank()
@@ -114,13 +117,13 @@ fun ProductHistoryPage(
                     ) {
                         Row(Modifier.padding(12.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                             Surface(shape = RoundedCornerShape(20.dp), color = if (sale) Color(0xFFF9E7D6) else Color(0xFFE0F0E5)) {
-                                Text(if (sale || event.quantity < 0) "−" else "+", Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                                Text(if (event.type == "price") "₹" else if (sale || event.quantity < 0) "−" else "+", Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
                                     color = if (sale) Color(0xFF91440E) else Color(0xFF226344), fontWeight = FontWeight.Bold)
                             }
                             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                                     Text(label, color = Ink, fontWeight = FontWeight.Bold)
-                                    Text("${if (event.quantity < 0) "−" else "+"}${formatQuantity(kotlin.math.abs(event.quantity))} ${unitShort(product.quantityUnit())}",
+                                    if (event.type != "price") Text("${if (event.quantity < 0) "−" else "+"}${formatQuantity(kotlin.math.abs(event.quantity))} ${unitShort(product.quantityUnit())}",
                                         color = Ink, fontWeight = FontWeight.Bold)
                                 }
                                 if (sale) {
@@ -130,8 +133,9 @@ fun ProductHistoryPage(
                                         tr("View bill · ${event.invoiceNumber}", "बिल देखें · ${event.invoiceNumber}"),
                                         color = Color(0xFF275F91), fontSize = 13.sp)
                                 } else if (event.reason.isNotBlank()) Text(event.reason, color = Muted, fontSize = 14.sp)
-                                Text(event.date.ifBlank { tr("Date unavailable", "तारीख उपलब्ध नहीं") }, color = Muted, fontSize = 13.sp)
-                                event.dayEndStock?.let {
+                                if (event.type == "price" && event.customer.isNotBlank()) Text(event.customer, color = Muted, fontSize = 13.sp)
+                                Text((if (event.type == "price") event.reference.ifBlank { event.date } else event.date).ifBlank { tr("Date unavailable", "तारीख उपलब्ध नहीं") }, color = Muted, fontSize = 13.sp)
+                                if (event.type != "price") event.dayEndStock?.let {
                                     Text(tr("Stock at day end: ${formatQuantity(it)}", "दिन के अंत में स्टॉक: ${formatQuantity(it)}"),
                                         color = Muted, fontSize = 13.sp)
                                 }

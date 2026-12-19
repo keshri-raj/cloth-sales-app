@@ -45,3 +45,11 @@ Google verifies ID-token signatures through Google's token verification endpoint
 ## Cost and limits
 
 Apps Script has daily service quotas and execution limits. Review Google's current [Apps Script quotas](https://developers.google.com/apps-script/guides/services/quotas). This backend is sized for a handful of sales and lookups per day; it is not a high-volume public API.
+
+### Purchase batches and price history
+
+One SKU continues to identify a product variant. The administrator records the purchase cost per pricing unit when adding stock. The backend creates an Inventory Batches entry for each receipt and assigns sold stock FIFO, using stock quantity to determine which batches are consumed. For a piece sold by weight or length, the line's total actual measurement is allocated in proportion to the piece quantities assigned to the batches. Sales Items retains the batch allocation and COGS snapshot. Cancelling a bill or editing its quantities releases its allocation; a partial return restores the corresponding portion of the original allocations. A bill with an active return cannot be cancelled as a whole. Price History records changes to the catalogue's reference cost and selling price.
+
+Existing SKUs are initialized lazily using their current stock and catalogue cost. That baseline is an estimate because historic purchase batch costs may be unavailable. Legacy returns and cancellations use the recorded line COGS to estimate a restored batch's cost. New products start with a recorded opening batch. Do not manually edit stock or delete stock adjustments after activating batches: a mismatch between the inventory and batch ledger blocks allocations until reconciled. Existing measured-piece stock does not tell us total weight remaining; batch quantity is the piece count and its cost is per pricing unit. No manual batch selection is required during billing.
+
+Backend unit tests: `node --test apps-script/tests/inventory-batches.test.cjs`.

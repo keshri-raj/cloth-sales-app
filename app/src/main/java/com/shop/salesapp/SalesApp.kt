@@ -1438,7 +1438,7 @@ internal fun SalesApp(operationScope: CoroutineScope) {
         }
     }
 
-    fun addStockToCloth(product: Product, quantity: Double, reason: String, onComplete: (Boolean) -> Unit) {
+    fun addStockToCloth(product: Product, quantity: Double, reason: String, cost: Double, onComplete: (Boolean) -> Unit) {
         val token = idToken
         if (token == null || !isAdministrator) {
             message = "Only an administrator can add cloth stock."
@@ -1448,7 +1448,7 @@ internal fun SalesApp(operationScope: CoroutineScope) {
         operationScope.launch {
             runCatchingCancellable {
                 withContext(Dispatchers.IO) {
-                    api.addStockAdjustment(token, product.sku, quantity, reason)
+                    api.addStockAdjustment(token, product.sku, quantity, reason, cost)
                     api.products(token, "")
                 }
             }.onSuccess { fresh ->
@@ -2709,6 +2709,10 @@ internal fun SalesApp(operationScope: CoroutineScope) {
                             val token = idToken ?: return@ProductDetailScreen null
                             runCatchingCancellable { withContext(Dispatchers.IO) { api.productImage(token, id) } }.getOrNull()
                         },
+                        loadBatches = { sku ->
+                            val token = idToken ?: error("Sign in to view purchase batches.")
+                            withContext(Dispatchers.IO) { api.inventoryBatches(token, sku) }
+                        },
                         loadHistory = { sku ->
                             val token = idToken ?: error("Sign in to view stock history.")
                             withContext(Dispatchers.IO) { api.productHistory(token, sku) }
@@ -2726,7 +2730,7 @@ internal fun SalesApp(operationScope: CoroutineScope) {
                             else { productPhotoActions.setTargetSku(product.sku); productPhotoActions.choosePhoto() }
                         },
                         onAvailabilityChange = { setClothAvailability(product, it) },
-                        onAddStock = { quantity, reason, complete -> addStockToCloth(product, quantity, reason, complete) },
+                        onAddStock = { quantity, reason, cost, complete -> addStockToCloth(product, quantity, reason, cost, complete) },
                         onDelete = {
                             if (isAdministrator) {
                                 setClothAvailability(product, false)
