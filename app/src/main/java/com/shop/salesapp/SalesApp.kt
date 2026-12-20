@@ -19,6 +19,8 @@ import com.shop.salesapp.data.remote.DeletionRequest
 import com.shop.salesapp.data.remote.InvoiceLine
 import com.shop.salesapp.data.remote.PaymentReceipt
 import com.shop.salesapp.data.remote.Product
+import com.shop.salesapp.data.remote.ProcurementOverview
+import com.shop.salesapp.data.remote.Supplier
 import com.shop.salesapp.data.remote.ShopApiClient
 import com.shop.salesapp.data.remote.ShopCustomer
 import com.shop.salesapp.data.remote.ShopInvoice
@@ -33,6 +35,7 @@ import com.shop.salesapp.ui.shell.SalesAppMessageDialog
 import com.shop.salesapp.ui.shell.SalesAppNavigationBar
 import com.shop.salesapp.ui.shell.SalesAppQrDialogs
 import com.shop.salesapp.ui.shell.SalesAppSavingDialog
+import com.shop.salesapp.data.local.SupplierStore
 import com.shop.salesapp.data.local.CustomerStore
 import com.shop.salesapp.data.local.BillStore
 import com.shop.salesapp.data.local.PendingCustomer
@@ -198,6 +201,8 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import java.io.File
@@ -375,6 +380,38 @@ internal fun SalesApp(operationScope: CoroutineScope) {
     }
     val lastAccount = remember { GoogleSignIn.getLastSignedInAccount(context) }
     var idToken by remember { mutableStateOf(lastAccount?.idToken) }
+    var procurementCache by remember(idToken) { mutableStateOf<ProcurementOverview?>(null) }
+
+    var localSuppliers by remember { mutableStateOf<List<Supplier>>(emptyList()) }
+    val supplierSyncMutex = remember { Mutex() }
+
+    suspend fun syncSupplier(token: String, supplier: Supplier): Supplier {
+        if (!supplier.id.startsWith("LOCAL-")) return supplier
+        return supplierSyncMutex.withLock {
+            val remote = withContext(Dispatchers.IO) { api.createSupplier(token, supplier) }
+            SupplierStore.resolve(context, supplier.id, remote)
+            localSuppliers = SupplierStore.load(context)
+            remote
+        }
+    }
+
+    suspend fun syncPendingSuppliers(token: String) {
+        SupplierStore.load(context).filter { it.id.startsWith("LOCAL-") }.forEach { supplier ->
+            try {
+                syncSupplier(token, supplier)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                android.util.Log.w("SupplierSync", "Pending supplier will retry", failure)
+            }
+        }
+    }
+
+    LaunchedEffect(idToken) {
+        localSuppliers = SupplierStore.load(context)
+        val token = idToken
+        if (token != null) syncPendingSuppliers(token)
+    }
 
     fun cacheCustomerImmediately(name: String, phone: String, email: String, address: String, customerType: String = "Retail"): ShopCustomer {
         val pending = PendingCustomer(name.trim(), phone.trim(), email.trim(), address.trim(), customerType)
@@ -1076,6 +1113,7 @@ internal fun SalesApp(operationScope: CoroutineScope) {
         }.onFailure { message = "Could not read the selected phone number. You can type it instead." }
     }
 
+    var procurementPhotoCallback by remember { mutableStateOf<((String, android.graphics.Bitmap) -> Unit)?>(null) }
     val productPhotoActions = rememberProductPhotoActions(
         context = context,
         operationScope = operationScope,
@@ -1083,8 +1121,13 @@ internal fun SalesApp(operationScope: CoroutineScope) {
         idToken = idToken,
         products = products,
         onFormImageSelected = { base64, bitmap ->
-            productImageBase64 = base64
-            productImageBitmap = bitmap
+            if (screen == Screen.Procurement) {
+                procurementPhotoCallback?.invoke(base64, bitmap)
+                procurementPhotoCallback = null
+            } else {
+                productImageBase64 = base64
+                productImageBitmap = bitmap
+            }
         },
         onProductsUpdated = { updated ->
             products.clear()
@@ -1873,13 +1916,41 @@ internal fun SalesApp(operationScope: CoroutineScope) {
                 Screen.Procurement -> ProcurementScreen(
                     padding = insets,
                     products = products.toList(),
+                    initialOverview = procurementCache,
+                    localSuppliers = localSuppliers,
+                    onTakeProductPhoto = { callback ->
+                        procurementPhotoCallback = callback
+                        productPhotoActions.setTargetSku(null)
+                        productPhotoActions.takePhoto()
+                    },
+                    onChooseProductPhoto = { callback ->
+                        procurementPhotoCallback = callback
+                        productPhotoActions.setTargetSku(null)
+                        productPhotoActions.choosePhoto()
+                    },
+                    imageLoader = { imageId -> idToken?.let { api.productImage(it, imageId) } },
+                    createLocalSupplier = { name, phone ->
+                        val local = Supplier("LOCAL-${java.util.UUID.randomUUID()}", name, phone)
+                        SupplierStore.save(context, listOf(local))
+                        localSuppliers = SupplierStore.load(context)
+                        idToken?.let { token -> operationScope.launch { syncPendingSuppliers(token) } }
+                        local
+                    },
                     loadOverview = {
                         val token = idToken ?: error("Sign in before recording purchases.")
-                        withContext(Dispatchers.IO) { api.procurementOverview(token) }
+                        supplierSyncMutex.withLock {
+                            withContext(Dispatchers.IO) { api.procurementOverview(token) }.also {
+                                SupplierStore.replaceSynced(context, it.suppliers)
+                                localSuppliers = SupplierStore.load(context)
+                                procurementCache = it
+                                operationScope.launch { syncPendingSuppliers(token) }
+                            }
+                        }
                     },
                     savePurchase = { purchase ->
                         val token = idToken ?: error("Sign in before recording purchases.")
-                        withContext(Dispatchers.IO) { api.createProcurement(token, purchase) }
+                        val supplier = syncSupplier(token, purchase.supplier)
+                        withContext(Dispatchers.IO) { api.createProcurement(token, purchase.copy(supplier = supplier)) }.also { procurementCache = null }
                     },
                     onScan = { callback -> scanQr(callback) },
                     onBack = { navigateBack() },

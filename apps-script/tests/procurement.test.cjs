@@ -8,13 +8,14 @@ function fixture() {
   const ctx = vm.createContext({ Utilities: { formatDate: () => '2026-12-19 10:00:00' } });
   vm.runInContext(fs.readFileSync(path.join(__dirname, '..', 'Code.gs'), 'utf8'), ctx);
   const tables = {};
-  ['Suppliers','Purchase Orders','Purchase Items','Supplier Payments','Inventory','Inventory Batches'].forEach(title => tables[title] = { title, rows: [] });
+  ['Suppliers','Purchase Orders','Purchase Items','Supplier Payments','Inventory','Inventory Batches','Price History','Sales Items'].forEach(title => tables[title] = { title, rows: [] });
   tables.Inventory.rows.push({ _rowNumber: 2, SKU: 'A', 'Product Name': 'Ruby', 'Size / Variant': '', Category: 'Blankets',
-    'Current Stock': 10, 'Unit Cost': 100, Unit: 'PIECE', 'Pricing Unit': 'PIECE' });
+    'Current Stock': 10, 'Unit Cost': 100, 'Selling Price': 150, Unit: 'PIECE', 'Pricing Unit': 'PIECE' });
   tables['Inventory Batches'].rows.push({ _rowNumber: 2, 'Batch ID': 'old', SKU: 'A', Date: '2026-12-18', Quantity: 10,
     'Remaining Quantity': 10, Unit: 'PIECE', 'Pricing Unit': 'PIECE', 'Unit Cost': 100, Reference: 'Opening' });
   ctx.ensureProcurementSchema_ = () => {};
   ctx.getTables_ = () => tables;
+  ctx.getTable_ = (_, title) => tables[title];
   ctx.newId_ = (() => { let n = 0; return prefix => prefix + '-' + (++n); })();
   let transaction;
   ctx.writeRecords_ = (_, rows, affected, cells) => { transaction = { rows, cells }; };
@@ -70,4 +71,88 @@ test('retry returns saved purchase without another transaction', () => {
   assert.equal(result.number, 'PO-saved');
   assert.equal(result.duplicate, true);
   assert.equal(f.transaction(), undefined);
+});
+
+test('supplier can be saved independently and retry reuses its id', () => {
+  const f = fixture();
+  f.ctx.ensureInventoryLedgerSheet_ = () => {};
+  f.ctx.ensureColumns_ = () => {};
+  const supplier = f.ctx.createSupplier_({}, { name: 'Raju', phone: '' }, 'admin');
+  assert.equal(supplier.name, 'Raju');
+  const record = f.transaction().rows[0].record;
+  assert.equal(record['Supplier ID'], supplier.id);
+  assert.equal(f.transaction().rows.length, 1);
+  f.tables.Suppliers.rows.push(record);
+  const repeated = f.ctx.createSupplier_({}, { name: 'Raju', phone: '' }, 'admin');
+  assert.equal(repeated.id, supplier.id);
+});
+
+
+test('explicit selling price change posts with the purchase and records history', () => {
+  const f = fixture();
+  Object.assign(f.payload.items[0], { originalSellingPrice: 150, sellingPrice: 165 });
+  f.ctx.createProcurement_({}, f.payload, 'admin');
+  const history = f.transaction().rows.find(row => row.title === 'Price History').record;
+  assert.equal(history['Old Selling Price'], 150);
+  assert.equal(history['New Selling Price'], 165);
+  assert.equal(f.transaction().cells.find(cell => cell.header === 'Selling Price').value, 165);
+  const stale = fixture();
+  Object.assign(stale.payload.items[0], { originalSellingPrice: 130, sellingPrice: 165 });
+  assert.throws(() => stale.ctx.createProcurement_({}, stale.payload, 'admin'), /Selling price changed/);
+  assert.equal(stale.transaction(), undefined);
+});
+
+
+test('transportation is allocated into landed batch costs, catalogue prices and purchase total', () => {
+  const f = fixture();
+  f.payload.transportationCost = 100;
+  Object.assign(f.payload.items[0], { originalSellingPrice: 150, sellingPrice: 150 });
+  const result = f.ctx.createProcurement_({}, f.payload, 'admin');
+  assert.equal(result.total, 2200);
+  assert.equal(result.due, 1200);
+  const rows = f.transaction().rows;
+  const items = rows.filter(row => row.title === 'Purchase Items');
+  const batches = rows.filter(row => row.title === 'Inventory Batches');
+  assert.equal(items.reduce((sum, row) => sum + row.record['Transportation Cost'], 0), 100);
+  assert.equal(items.reduce((sum, row) => sum + row.record['Line Total'], 0), 2200);
+  assert.equal(items[0].record['Unit Cost'], 110);
+  assert.ok(Math.abs(batches[0].record['Unit Cost'] - 115.238) < 0.001);
+  assert.equal(f.transaction().cells.find(cell => cell.header === 'Selling Price').value, 156);
+  assert.equal(f.transaction().cells.find(cell => cell.header === 'Last Base Selling Price').value, 150);
+  assert.equal(items[0].record['Rounded Cost Price'], 116);
+  assert.equal(f.transaction().cells.find(cell => cell.header === 'Unit Cost').value, 116);
+  assert.equal(f.transaction().cells.find(cell => cell.header === 'Last Purchase Rate').value, 110);
+  assert.equal(rows.find(row => row.title === 'Purchase Orders').record['Transportation Cost'], 100);
+  assert.equal(rows.find(row => row.title === 'Inventory').record['Selling Price'], 270);
+});
+
+test('separately paid transportation does not increase supplier dues', () => {
+  const f = fixture();
+  f.payload.transportationCost = 100;
+  f.payload.transportationPaidSeparately = true;
+  Object.assign(f.payload.items[0], { originalSellingPrice: 150, sellingPrice: 150 });
+  const result = f.ctx.createProcurement_({}, f.payload, 'admin');
+  assert.equal(result.total, 2200);
+  assert.equal(result.due, 1100);
+  assert.equal(f.transaction().rows.find(row => row.title === 'Purchase Orders').record['Amount Paid'], 1100);
+  assert.equal(f.transaction().rows.find(row => row.title === 'Supplier Payments').record.Amount, 1000);
+});
+
+test('new procurement SKU retains the shared cloth form photo and fractional setting', () => {
+  const f = fixture();
+  const uploads = [];
+  f.ctx.saveProductImage_ = (base64, sku) => {
+    uploads.push({ base64, sku });
+    return 'photo-id';
+  };
+  Object.assign(f.payload.items[1], { imageBase64: 'test-image', unit: 'METRE', pricingUnit: 'METRE', fractionalQuantity: false });
+  f.ctx.createProcurement_({}, f.payload, 'admin');
+  const product = f.transaction().rows.find(row => row.title === 'Inventory').record;
+  assert.equal(product['Image ID'], 'photo-id');
+  assert.equal(product['Fractional Quantity'], false);
+  assert.equal(uploads.length, 1);
+  const invalid = fixture();
+  invalid.ctx.saveProductImage_ = () => { throw new Error('must not upload before validation'); };
+  Object.assign(invalid.payload.items[1], { imageBase64: 'test-image', quantity: 1.5, fractionalQuantity: false });
+  assert.throws(() => invalid.ctx.createProcurement_({}, invalid.payload, 'admin'), /whole stock pieces/);
 });

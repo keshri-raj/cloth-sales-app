@@ -2,8 +2,11 @@ package com.shop.salesapp.ui.procurement
 
 import com.shop.salesapp.data.remote.Product
 import com.shop.salesapp.data.remote.PurchaseLine
+import com.shop.salesapp.ui.product.PriceTarget
+import com.shop.salesapp.ui.product.calculatePrice
 import org.junit.Assert.*
 import org.junit.Test
+import java.math.BigDecimal
 
 class ProcurementTest {
     private val products = listOf(
@@ -22,8 +25,52 @@ class ProcurementTest {
         assertTrue(matches.any { it.sku == "SKU-28" })
     }
 
+    @Test fun allCatalogueItemsAndMatchesRemainAccessible() {
+        val catalogue = (1..1500).map { index ->
+            Product("SKU-$index", "Wool Touch", "Thermals", 250, 4.0, sizeVariant = index.toString())
+        }
+        assertEquals(1500, similarCatalogProducts("", catalogue).size)
+        assertEquals(1500, similarCatalogProducts("Wool Touch", catalogue).size)
+        assertEquals("SKU-1500", similarCatalogProducts("SKU-1500", catalogue).first().sku)
+    }
+
     @Test fun unrelatedNameHasNoMatches() {
         assertTrue(similarCatalogProducts("Banarasi", products).isEmpty())
+    }
+
+    @Test fun priceAssistantUsesTheEnteredPriceAndUpdatesTheOppositePrice() {
+        val line = PurchaseLine("SKU-28", "Wool Touch", "28", "Thermals", "PIECE", "PIECE", 2.0, 0.0, 100.0, 120)
+        val enteredCost = "150"
+        val selling = calculatePrice(enteredCost, "20", PriceTarget.SELLING)!!
+        val costEdit = updatePurchasePrices(line, PriceTarget.COST, enteredCost, selling.toString())!!
+        assertEquals(150.0, costEdit.unitCost, 0.0)
+        assertEquals(180, costEdit.sellingPrice)
+        val enteredSelling = "200"
+        val cost = calculatePrice(enteredSelling, "10", PriceTarget.COST)!!
+        val sellingEdit = updatePurchasePrices(line, PriceTarget.SELLING, enteredSelling, cost.toString())!!
+        assertEquals(180.0, sellingEdit.unitCost, 0.0)
+        assertEquals(200, sellingEdit.sellingPrice)
+        val manual = updatePurchasePrices(line, PriceTarget.COST, "150")!!
+        assertEquals(150.0, manual.unitCost, 0.0)
+        assertEquals(120, manual.sellingPrice)
+    }
+
+    @Test fun transportationIsAllocatedByPurchaseValueAndIncludedOnce() {
+        val first = PurchaseLine("A", "A", "", "Blankets", "PIECE", "PIECE", 10.0, 0.0, 100.0, 120)
+        val second = first.copy(sku = "B", quantity = 5.0, unitCost = 200.0, sellingPrice = 250)
+        val landed = allocatePurchaseTransportation(listOf(first, second), BigDecimal("100.00"))
+        assertEquals(50.0, landed[0].transportation.toDouble(), 0.0)
+        assertEquals(105.0, landed[0].unitCost.toDouble(), 0.0)
+        assertEquals(125L, landed[0].sellingPrice)
+        assertEquals(210.0, landed[1].unitCost.toDouble(), 0.0)
+        assertEquals(260L, landed[1].sellingPrice)
+        val ceil = allocatePurchaseTransportation(listOf(first.copy(unitCost = 126.0)), BigDecimal("4.00")).single()
+        assertEquals(127.0, ceil.unitCost.toDouble(), 0.0)
+        assertEquals(121L, ceil.sellingPrice)
+        val rounded = allocatePurchaseTransportation(listOf(first, second, first), BigDecimal("0.01"))
+        assertEquals(0.01, rounded.sumOf { it.transportation.toDouble() }, 0.000001)
+        val measured = first.copy(unit = "PIECE", pricingUnit = "KG", measureQuantity = 20.0)
+        assertEquals(105.0, allocatePurchaseTransportation(listOf(measured), BigDecimal("100")).single().unitCost.toDouble(), 0.0)
     }
 
     @Test fun purchaseTotalUsesActualMeasureForPiecePricedByWeight() {

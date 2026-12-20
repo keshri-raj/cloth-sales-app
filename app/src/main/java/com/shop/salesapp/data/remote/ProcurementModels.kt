@@ -12,7 +12,8 @@ data class ProcurementOverview(val suppliers: List<Supplier>, val purchases: Lis
 data class PurchaseLine(
     val sku: String, val name: String, val sizeVariant: String, val category: String,
     val unit: String, val pricingUnit: String, val quantity: Double, val measureQuantity: Double,
-    val unitCost: Double, val sellingPrice: Int, val sourceSku: String = ""
+    val unitCost: Double, val sellingPrice: Int, val sourceSku: String = "", val originalSellingPrice: Int? = null,
+    val imageBase64: String = "", val fractionalQuantity: Boolean = unit != "PIECE"
 ) {
     val lineTotal: Double
         get() = java.math.BigDecimal.valueOf(if (unit == pricingUnit) quantity else measureQuantity)
@@ -22,7 +23,7 @@ data class PurchaseLine(
 
 data class PurchaseRequest(
     val requestId: String, val supplier: Supplier, val items: List<PurchaseLine>,
-    val invoiceReference: String, val paid: Double, val method: String
+    val invoiceReference: String, val paid: Double, val method: String, val transportationCost: Double = 0.0, val transportationPaidSeparately: Boolean = false
 )
 
 data class PurchaseResult(val number: String, val total: Double, val due: Double)

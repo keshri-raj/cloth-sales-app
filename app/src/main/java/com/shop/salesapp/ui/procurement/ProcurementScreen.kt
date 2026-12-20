@@ -1,5 +1,7 @@
 package com.shop.salesapp.ui.procurement
 
+import android.graphics.Bitmap
+
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -25,6 +27,14 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.shop.salesapp.data.remote.*
 import com.shop.salesapp.ui.common.ScreenHeader
+import com.shop.salesapp.ui.bill.CartQuantityControl
+import com.shop.salesapp.ui.model.CartLine
+import com.shop.salesapp.ui.product.AddProductScreen
+import com.shop.salesapp.ui.product.CatalogProductRow
+import com.shop.salesapp.ui.product.PriceAssistantDialog
+import com.shop.salesapp.ui.product.PriceAssistantIcon
+import com.shop.salesapp.ui.product.PriceTarget
+import com.shop.salesapp.ui.product.calculatePrice
 import com.shop.salesapp.ui.model.formatQuantity
 import com.shop.salesapp.ui.model.priceUnit
 import com.shop.salesapp.ui.model.quantityUnit
@@ -39,6 +49,7 @@ import kotlinx.coroutines.launch
 import java.math.BigDecimal
 import java.math.RoundingMode
 import java.util.UUID
+import kotlin.math.roundToInt
 
 private enum class PurchaseStep { SUPPLIER, ITEMS, REVIEW }
 
@@ -47,10 +58,42 @@ private fun priceNumber(value: String): Double? = value.toDoubleOrNull()?.takeIf
 private fun validQuantity(value: Double?, unit: String): Boolean = value != null && value > 0 && value <= 100000 &&
     kotlin.math.abs(value * 1000 - kotlin.math.round(value * 1000)) < 0.000001 && (unit != "PIECE" || value % 1 == 0.0)
 
+internal data class LandedPurchaseLine(val transportation: BigDecimal, val unitCost: BigDecimal, val sellingPrice: Long)
+
+internal fun allocatePurchaseTransportation(lines: List<PurchaseLine>, transportation: BigDecimal): List<LandedPurchaseLine> {
+    val values = lines.map { BigDecimal.valueOf(it.lineTotal) }
+    val total = values.fold(BigDecimal.ZERO, BigDecimal::add)
+    val eligible = lines.indices.filter { index ->
+        val line = lines[index]
+        (if (line.unit == line.pricingUnit) line.quantity else line.measureQuantity) > 0
+    }
+    val weights = if (total.signum() > 0) values else lines.indices.map { if (it in eligible) BigDecimal.ONE else BigDecimal.ZERO }
+    val denominator = weights.fold(BigDecimal.ZERO, BigDecimal::add)
+    var cumulative = BigDecimal.ZERO
+    var allocated = BigDecimal.ZERO
+    return lines.mapIndexed { index, line ->
+        cumulative += weights[index]
+        val next = if (denominator.signum() > 0) transportation.multiply(cumulative).divide(denominator, 2, RoundingMode.HALF_UP) else BigDecimal.ZERO
+        val share = next - allocated
+        allocated = next
+        val basis = BigDecimal.valueOf(if (line.unit == line.pricingUnit) line.quantity else line.measureQuantity)
+        val perUnit = if (basis.signum() > 0) share.divide(basis, 8, RoundingMode.HALF_UP) else BigDecimal.ZERO
+        val roundedCost = (BigDecimal.valueOf(line.unitCost) + perUnit).setScale(0, RoundingMode.CEILING)
+        val roundedSelling = (BigDecimal.valueOf(line.sellingPrice.toLong()) + perUnit).setScale(0, RoundingMode.CEILING).longValueExact()
+        LandedPurchaseLine(share, roundedCost, roundedSelling)
+    }
+}
+
 @Composable
 internal fun ProcurementScreen(
     padding: PaddingValues,
     products: List<Product>,
+    initialOverview: ProcurementOverview?,
+    localSuppliers: List<Supplier>,
+    onTakeProductPhoto: ((String, Bitmap) -> Unit) -> Unit,
+    onChooseProductPhoto: ((String, Bitmap) -> Unit) -> Unit,
+    imageLoader: suspend (String) -> ByteArray?,
+    createLocalSupplier: suspend (String, String) -> Supplier,
     loadOverview: suspend () -> ProcurementOverview,
     savePurchase: suspend (PurchaseRequest) -> PurchaseResult,
     onScan: ((String) -> Unit) -> Unit,
@@ -58,7 +101,7 @@ internal fun ProcurementScreen(
     onSaved: () -> Unit
 ) {
     val scope = rememberCoroutineScope()
-    var overview by remember { mutableStateOf(ProcurementOverview(emptyList(), emptyList())) }
+    var overview by remember { mutableStateOf(initialOverview ?: ProcurementOverview(emptyList(), emptyList())) }
     var loading by remember { mutableStateOf(true) }
     var error by remember { mutableStateOf<String?>(null) }
     var refresh by remember { mutableIntStateOf(0) }
@@ -66,20 +109,33 @@ internal fun ProcurementScreen(
     var supplier by remember { mutableStateOf<Supplier?>(null) }
     var supplierQuery by remember { mutableStateOf("") }
     var newSupplier by remember { mutableStateOf(false) }
+    var savingSupplier by remember { mutableStateOf(false) }
     var showHistory by remember { mutableStateOf(false) }
     var confirmDiscard by remember { mutableStateOf(false) }
     var picker by remember { mutableStateOf(false) }
+    var newProductForm by remember { mutableStateOf(false) }
     var itemQuery by remember { mutableStateOf("") }
     var editLine by remember { mutableStateOf<PurchaseLine?>(null) }
     var editIndex by remember { mutableIntStateOf(-1) }
+    var priceEdit by remember { mutableStateOf<Pair<Int, PriceTarget>?>(null) }
+    var measureEditIndex by remember { mutableIntStateOf(-1) }
+    val pendingLines = remember { mutableStateListOf<PurchaseLine>() }
     val lines = remember { mutableStateListOf<PurchaseLine>() }
     var invoice by remember { mutableStateOf("") }
+    var transportationText by remember { mutableStateOf("") }
+    var transportationPaidSeparately by remember { mutableStateOf(false) }
     var paid by remember { mutableStateOf("") }
     var method by remember { mutableStateOf("") }
     var saving by remember { mutableStateOf(false) }
     var saved by remember { mutableStateOf<PurchaseResult?>(null) }
     val requestId = remember { UUID.randomUUID().toString() }
-    val total = lines.sumOf { BigDecimal.valueOf(it.lineTotal) }.toDouble()
+    val merchandiseTotal = lines.sumOf { BigDecimal.valueOf(it.lineTotal) }
+    val transportation = if (transportationText.isBlank()) BigDecimal.ZERO else transportationText.toBigDecimalOrNull()
+        ?.takeIf { it.signum() >= 0 && it <= BigDecimal("100000000") && it.stripTrailingZeros().scale() <= 2 }
+    val landedLines = allocatePurchaseTransportation(lines, transportation ?: BigDecimal.ZERO)
+    val total = (merchandiseTotal + (transportation ?: BigDecimal.ZERO)).toDouble()
+    val landedPricesValid = landedLines.all { it.unitCost <= BigDecimal("100000000") && it.sellingPrice <= Int.MAX_VALUE }
+    val supplierTotal = if (transportationPaidSeparately) merchandiseTotal.toDouble() else total
     val amount = if (paid.isBlank()) 0.0 else priceNumber(paid)
     LaunchedEffect(refresh) {
         loading = true
@@ -101,6 +157,76 @@ internal fun ProcurementScreen(
         supplier = value
         step = PurchaseStep.ITEMS
     }
+    if (newProductForm) {
+        BackHandler { newProductForm = false }
+        ProcurementNewProductForm(
+            padding, itemQuery.trim(), products, lines,
+            onTakeProductPhoto, onChooseProductPhoto,
+            onBack = { newProductForm = false },
+            onAdd = { line ->
+                lines.add(line)
+                newProductForm = false
+            }
+        )
+        return
+    }
+    if (picker) {
+        val matches = remember(itemQuery, products) { similarCatalogProducts(itemQuery, products) }
+        fun createLine(product: Product, variant: Boolean): PurchaseLine {
+            return PurchaseLine(if (variant) "" else product.sku, product.name,
+                if (variant) "" else product.sizeVariant, product.category, product.quantityUnit(), product.priceUnit(),
+                1.0, 0.0, product.lastPurchaseRate ?: product.costPrice.toDouble(), product.baseSellingPrice ?: product.price, sourceSku = if (variant) product.sku else "",
+                originalSellingPrice = if (variant) null else product.price, fractionalQuantity = product.fractionalQuantity)
+        }
+        fun toggleLine(product: Product, variant: Boolean) {
+            val line = createLine(product, variant)
+            if (line in pendingLines) pendingLines.remove(line) else pendingLines.add(line)
+        }
+        fun startSelected() {
+            if (pendingLines.isEmpty()) {
+                picker = false
+                return
+            }
+            lines.addAll(pendingLines)
+            pendingLines.clear()
+            picker = false
+        }
+        fun closePicker() {
+            pendingLines.clear()
+            picker = false
+        }
+        BackHandler { closePicker() }
+        Column(Modifier.fillMaxSize().padding(padding).padding(horizontal = 16.dp)) {
+            Spacer(Modifier.height(10.dp))
+            ScreenHeader(tr("Cloth catalogue", "कपड़ों का कैटलॉग"), onBack = { closePicker() })
+            OutlinedTextField(itemQuery, { itemQuery = it }, Modifier.fillMaxWidth(), label = { Text(tr("Name, variant or SKU", "नाम, वेरिएंट या SKU")) },
+                trailingIcon = { IconButton(onClick = { onScan { itemQuery = it } }) { Icon(Icons.Rounded.QrCode2, tr("Scan SKU", "SKU स्कैन करें")) } }, singleLine = true)
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
+                Text("${matches.size} ${tr("items", "सामान")}", color = Muted)
+                Button(onClick = { newProductForm = true }, modifier = Modifier.height(48.dp),
+                    shape = RoundedCornerShape(14.dp)) {
+                    Icon(Icons.Rounded.Add, null, modifier = Modifier.size(22.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text(tr("New product", "नया सामान"), fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+                }
+            }
+            LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(bottom = 16.dp)) {
+                items(matches, key = { it.sku }) { product ->
+                    CatalogProductRow(product, imageLoader, false, false, 1, true, {}, {},
+                        onDetails = { toggleLine(product, false) }, onShowQr = {},
+                        onAddStock = { toggleLine(product, false) }, onRequestRestock = {}, actionLabel = tr("Stock", "स्टॉक"),
+                        showStockAndQr = false, onAddVariant = { toggleLine(product, true) },
+                        stockSelected = createLine(product, false) in pendingLines,
+                        variantSelected = createLine(product, true) in pendingLines)
+                }
+            }
+            Button(onClick = { startSelected() }, modifier = Modifier.fillMaxWidth().padding(bottom = 10.dp),
+                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF217A45))) {
+                Text(if (pendingLines.isEmpty()) tr("Done", "हो गया") else "${tr("Add selected", "चुने हुए जोड़ें")} (${pendingLines.size})")
+            }
+        }
+        return
+    }
     Column(Modifier.fillMaxSize().padding(padding).padding(horizontal = 18.dp)) {
         Spacer(Modifier.height(8.dp))
         ScreenHeader(
@@ -118,9 +244,11 @@ internal fun ProcurementScreen(
                 }
                 OutlinedTextField(supplierQuery, { supplierQuery = it }, Modifier.fillMaxWidth(),
                     label = { Text(tr("Search supplier by name or phone", "नाम या फोन से खोजें")) }, singleLine = true)
-                if (loading) LinearProgressIndicator(Modifier.fillMaxWidth().padding(top = 8.dp))
+                OutlinedButton(onClick = { newSupplier = true }, modifier = Modifier.fillMaxWidth().padding(top = 8.dp)) {
+                    Icon(Icons.Rounded.Add, null); Text(tr("New supplier", "नया आपूर्तिकर्ता"))
+                }
                 if (error != null) TextButton(onClick = { refresh++ }) { Text(tr("Retry", "फिर कोशिश करें")) }
-                val visible = overview.suppliers.filter { it.name.contains(supplierQuery, true) || it.phone.contains(supplierQuery) }
+                val visible = localSuppliers.filter { it.name.contains(supplierQuery, true) || it.phone.contains(supplierQuery) }
                     .sortedBy { it.name.lowercase() }
                 LazyColumn(Modifier.weight(1f).padding(vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     items(visible, key = { it.id }) { item ->
@@ -132,39 +260,103 @@ internal fun ProcurementScreen(
                             }
                         }
                     }
-                    item {
-                        OutlinedButton(onClick = { newSupplier = true }, modifier = Modifier.fillMaxWidth(), enabled = !loading && error == null) {
-                            Icon(Icons.Rounded.Add, null); Text(tr("New supplier", "नया आपूर्तिकर्ता"))
-                        }
+                    if (loading && localSuppliers.isEmpty()) item {
+                        Text(tr("Loading saved suppliers…", "आपूर्तिकर्ता लोड हो रहे हैं…"), color = Muted)
                     }
                 }
             }
             PurchaseStep.ITEMS -> {
                 SupplierSummary(supplier, onEdit = { step = PurchaseStep.SUPPLIER })
+                OutlinedTextField(transportationText, { transportationText = it }, Modifier.fillMaxWidth().padding(top = 8.dp),
+                    label = { Text(tr("Transportation cost (₹)", "परिवहन लागत (₹)")) },
+                    placeholder = { Text("0") }, singleLine = true, isError = transportation == null,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal))
                 Button(onClick = { itemQuery = ""; picker = true }, modifier = Modifier.fillMaxWidth().padding(top = 10.dp)) {
                     Icon(Icons.Rounded.Add, null); Text(tr("Add item", "सामान जोड़ें"))
                 }
                 LazyColumn(Modifier.weight(1f).padding(vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     items(lines.size) { index ->
                         val line = lines[index]
+                        val landed = landedLines[index]
                         Surface(Modifier.fillMaxWidth(), shape = RoundedCornerShape(14.dp), color = Color.White) {
                             Column(Modifier.padding(12.dp)) {
+                                val openEdit = { editIndex = index; editLine = line }
                                 Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Column(Modifier.weight(1f)) {
+                                    Column(Modifier.weight(1f).clickable(onClick = openEdit)) {
                                         Text(listOf(line.name, line.sizeVariant).filter(String::isNotBlank).joinToString(" · "), color = Ink, fontWeight = FontWeight.Bold)
                                         Text(if (line.sku.isBlank()) tr("New SKU", "नया SKU") else line.sku, color = Muted, fontSize = 13.sp)
                                     }
-                                    IconButton(onClick = { editIndex = index; editLine = line }) { Icon(Icons.Rounded.Edit, tr("Edit item", "बदलें"), tint = Ink) }
-                                    IconButton(onClick = { lines.removeAt(index) }) { Icon(Icons.Rounded.DeleteOutline, tr("Remove item", "हटाएँ"), tint = MaterialTheme.colorScheme.error) }
+                                    val quantityProduct = Product("purchase-$index", line.name, line.category, line.sellingPrice, 0.0,
+                                        fractionalQuantity = line.fractionalQuantity, unit = line.unit)
+                                    fun setQuantity(value: Double) {
+                                        val rounded = BigDecimal.valueOf(value.coerceIn(0.0, 100000.0)).setScale(3, RoundingMode.HALF_UP).toDouble()
+                                        lines[index] = line.copy(quantity = rounded)
+                                    }
+                                    CartQuantityControl(CartLine(quantityProduct, line.quantity), onChange = { _, delta -> setQuantity(line.quantity + delta) },
+                                        onSet = { _, quantity -> setQuantity(quantity) }, compact = true, stockLimit = false)
                                 }
-                                Text("${formatQuantity(line.quantity)} ${unitShort(line.unit)} · ${money(line.unitCost)}/${unitShort(line.pricingUnit)}", color = Muted)
-                                if (line.unit != line.pricingUnit) Text("${formatQuantity(line.measureQuantity)} ${unitShort(line.pricingUnit)}", color = Muted)
-                                Text(money(line.lineTotal), color = Ink, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+                                val showTransportPrices = (transportation?.signum() ?: 0) > 0
+                                Row(Modifier.fillMaxWidth().padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                                        if (showTransportPrices) {
+                                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                                Spacer(Modifier.weight(1f))
+                                                Text(tr("Base", "मूल कीमत"), Modifier.weight(1f), color = Muted, fontSize = 12.sp)
+                                                Text(tr("With transport", "परिवहन सहित"), Modifier.weight(1.15f), color = Muted, fontSize = 12.sp)
+                                            }
+                                        }
+                                        PurchasePriceRow(
+                                            tr("Cost price", "खरीद कीमत"),
+                                            "${money(line.unitCost)}/${unitShort(line.pricingUnit)}",
+                                            if (showTransportPrices) "${money(landed.unitCost.toDouble())}/${unitShort(line.pricingUnit)}" else null,
+                                            onEdit = { priceEdit = index to PriceTarget.COST }
+                                        )
+                                        PurchasePriceRow(
+                                            tr("Selling price", "विक्रय कीमत"),
+                                            "${money(line.sellingPrice.toDouble())}/${unitShort(line.pricingUnit)}",
+                                            if (showTransportPrices) "${money(landed.sellingPrice.toDouble())}/${unitShort(line.pricingUnit)}" else null,
+                                            onEdit = { priceEdit = index to PriceTarget.SELLING }
+                                        )
+                                    }
+                                    IconButton(onClick = { lines.removeAt(index) }, modifier = Modifier.size(36.dp)) {
+                                        Icon(Icons.Rounded.DeleteOutline, tr("Remove item", "हटाएँ"), tint = MaterialTheme.colorScheme.error)
+                                    }
+                                }
+                                if (landed.transportation.signum() > 0) {
+                                    Text("${tr("Transportation included", "परिवहन शामिल")} · ${money(landed.transportation.toDouble())}", color = Muted, fontSize = 12.sp)
+                                }
+                                if (line.unit != line.pricingUnit) {
+                                    val labelText = if (line.pricingUnit == "KG") {
+                                        if (line.measureQuantity > 0) {
+                                            val totalGrams = (line.measureQuantity * 1000).roundToInt().coerceAtLeast(0)
+                                            val kg = totalGrams / 1000
+                                            val grams = totalGrams % 1000
+                                            val weightStr = if (grams == 0) "$kg kg" else "$kg kg $grams g"
+                                            "${tr("Total weight", "कुल वज़न")}: $weightStr"
+                                        } else {
+                                            "${tr("Total weight", "कुल वज़न")}: ${tr("Enter weight", "वज़न दर्ज करें")}"
+                                        }
+                                    } else {
+                                        if (line.measureQuantity > 0) {
+                                            "${tr("Total measure", "कुल माप")}: ${formatQuantity(line.measureQuantity)} ${unitShort(line.pricingUnit)}"
+                                        } else {
+                                            "${tr("Total measure", "कुल माप")}: ${tr("Enter measure", "माप दर्ज करें")}"
+                                        }
+                                    }
+                                    TextButton(onClick = { measureEditIndex = index }, contentPadding = PaddingValues(0.dp)) {
+                                        Text(labelText)
+                                    }
+                                }
+                                if (line.sourceSku.isNotBlank() && line.sizeVariant.isBlank()) {
+                                    TextButton(onClick = openEdit, contentPadding = PaddingValues(0.dp)) {
+                                        Text(tr("Enter new variant", "नया वेरिएंट भरें"))
+                                    }
+                                }
                             }
                         }
                     }
                 }
-                Button(onClick = { step = PurchaseStep.REVIEW; error = null }, enabled = lines.isNotEmpty(), modifier = Modifier.fillMaxWidth().padding(bottom = 10.dp)) {
+                Button(onClick = { step = PurchaseStep.REVIEW; error = null }, enabled = transportation != null && landedPricesValid && lines.isNotEmpty() && lines.all { validQuantity(it.quantity, it.unit) && (it.fractionalQuantity || it.quantity % 1.0 == 0.0) && (it.unit == it.pricingUnit || validQuantity(it.measureQuantity, it.pricingUnit)) && (it.sourceSku.isBlank() || it.sizeVariant.isNotBlank()) }, modifier = Modifier.fillMaxWidth().padding(bottom = 10.dp)) {
                     Text("${tr("Review purchase", "खरीद की समीक्षा")} · ${money(total)}")
                 }
             }
@@ -176,10 +368,20 @@ internal fun ProcurementScreen(
                     Surface(Modifier.fillMaxWidth(), color = SoftBlue, shape = RoundedCornerShape(14.dp)) {
                         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             Text("${lines.size} ${tr("items", "सामान")}", fontWeight = FontWeight.Bold, color = Ink)
+                            if ((transportation?.signum() ?: 0) > 0) {
+                                AmountRow(tr("Items", "सामान"), money(merchandiseTotal.toDouble()))
+                                AmountRow(tr("Transportation", "परिवहन"), money(transportation!!.toDouble()))
+                            }
                             AmountRow(tr("Purchase total", "कुल खरीद"), money(total))
-                            OutlinedTextField(paid, { paid = it }, Modifier.fillMaxWidth(), label = { Text(tr("Paid now (₹)", "अभी भुगतान (₹)")) },
+                            if ((transportation?.signum() ?: 0) > 0) {
+                                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                    Checkbox(transportationPaidSeparately, { transportationPaidSeparately = it }, enabled = !saving)
+                                    Text(tr("Transportation paid separately", "परिवहन का भुगतान अलग से"), color = Ink)
+                                }
+                            }
+                            OutlinedTextField(paid, { paid = it }, Modifier.fillMaxWidth(), label = { Text(if (transportationPaidSeparately) tr("Paid to supplier (₹)", "आपूर्तिकर्ता को भुगतान (₹)") else tr("Paid now (₹)", "अभी भुगतान (₹)")) },
                                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), enabled = !saving, singleLine = true)
-                            AmountRow(tr("Balance due", "बाकी राशि"), amount?.let { money((total - it).coerceAtLeast(0.0)) } ?: "—",
+                            AmountRow(tr("Balance due", "बाकी राशि"), amount?.let { money((supplierTotal - it).coerceAtLeast(0.0)) } ?: "—",
                                 MaterialTheme.colorScheme.error)
                         }
                     }
@@ -194,7 +396,7 @@ internal fun ProcurementScreen(
                 Button(
                     onClick = {
                         val chosen = supplier ?: return@Button
-                        val request = PurchaseRequest(requestId, chosen, lines.toList(), invoice, amount ?: 0.0, method)
+                        val request = PurchaseRequest(requestId, chosen, lines.toList(), invoice, amount ?: 0.0, method, transportation?.toDouble() ?: 0.0, transportationPaidSeparately)
                         saving = true; error = null
                         scope.launch {
                             try { saved = savePurchase(request) }
@@ -203,7 +405,7 @@ internal fun ProcurementScreen(
                             finally { saving = false }
                         }
                     },
-                    enabled = !saving && supplier != null && amount != null && amount <= total &&
+                    enabled = !saving && supplier != null && amount != null && amount <= supplierTotal &&
                         kotlin.math.abs(amount * 100 - kotlin.math.round(amount * 100)) < 0.000001 &&
                         (amount == 0.0 || method.isNotBlank()),
                     modifier = Modifier.fillMaxWidth().padding(bottom = 10.dp)
@@ -226,46 +428,47 @@ internal fun ProcurementScreen(
                 OutlinedTextField(phone, { phone = it }, label = { Text(tr("Phone (optional)", "फोन (वैकल्पिक)")) },
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone), singleLine = true)
             } },
-            confirmButton = { TextButton(onClick = { newSupplier = false; selectSupplier(Supplier("", name.trim(), phone.trim())) },
-                enabled = name.isNotBlank() && (phone.isBlank() || phone.count(Char::isDigit) >= 8)) { Text(tr("Continue", "आगे बढ़ें")) } },
+            confirmButton = { TextButton(onClick = {
+                savingSupplier = true
+                scope.launch {
+                    try {
+                        val existing = localSuppliers.firstOrNull { it.name.equals(name.trim(), true) ||
+                            (phone.isNotBlank() && it.phone.filter(Char::isDigit) == phone.filter(Char::isDigit)) }
+                        val selected = existing ?: createLocalSupplier(name.trim(), phone.trim())
+                        newSupplier = false
+                        selectSupplier(selected)
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (failure: Exception) {
+                        error = failure.message ?: "Could not save supplier on this phone."
+                    } finally { savingSupplier = false }
+                }
+            }, enabled = !savingSupplier && name.isNotBlank() && name.trim().length <= 120 && (phone.isBlank() || phone.count(Char::isDigit) >= 8)) { Text(tr("Continue", "आगे बढ़ें")) } },
             dismissButton = { TextButton(onClick = { newSupplier = false }) { Text(tr("Cancel", "रद्द करें")) } })
     }
-    if (picker) {
-        val matches = remember(itemQuery, products) { similarCatalogProducts(itemQuery, products) }
-        fun startLine(product: Product?, variant: Boolean) {
-            editIndex = -1
-            editLine = if (product != null) PurchaseLine(if (variant) "" else product.sku, product.name,
-                if (variant) "" else product.sizeVariant, product.category, product.quantityUnit(), product.priceUnit(),
-                0.0, 0.0, product.costPrice.toDouble(), product.price, sourceSku = if (variant) product.sku else "")
-            else PurchaseLine("", itemQuery.trim(), "", "", "PIECE", "PIECE", 0.0, 0.0, 0.0, 0)
-            picker = false
+    priceEdit?.let { (index, target) ->
+        lines.getOrNull(index)?.let { line ->
+            PurchasePriceDialog(line, target, transportationIncluded = (transportation?.signum() ?: 0) > 0, onDismiss = { priceEdit = null }) { updated ->
+                lines[index] = updated
+                priceEdit = null
+            }
         }
-        AlertDialog(onDismissRequest = { picker = false }, title = { Text(tr("Find or add item", "सामान खोजें या जोड़ें")) },
-            text = { Column(Modifier.heightIn(max = 480.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedTextField(itemQuery, { itemQuery = it }, Modifier.fillMaxWidth(), label = { Text(tr("Name, variant or SKU", "नाम, वेरिएंट या SKU")) },
-                    trailingIcon = { IconButton(onClick = { onScan { itemQuery = it } }) { Icon(Icons.Rounded.QrCode2, tr("Scan SKU", "SKU स्कैन करें")) } }, singleLine = true)
-                Text(tr("Catalogue matches", "मिलते-जुलते सामान"), color = Muted)
-                LazyColumn(Modifier.weight(1f, fill = false), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    items(matches, key = { it.sku }) { product ->
-                        Surface(Modifier.fillMaxWidth().clickable { startLine(product, false) }, color = SoftBlue, shape = RoundedCornerShape(10.dp)) {
-                            Column(Modifier.padding(10.dp)) {
-                                Text(listOf(product.name, product.sizeVariant).filter(String::isNotBlank).joinToString(" · "), fontWeight = FontWeight.Bold, color = Ink)
-                                Text("${product.sku} · ${formatQuantity(product.stock)} ${unitShort(product.quantityUnit())}", color = Muted, fontSize = 12.sp)
-                                TextButton(onClick = { startLine(product, true) }, contentPadding = PaddingValues(0.dp)) { Text(tr("Add variant", "वेरिएंट जोड़ें")) }
-                            }
-                        }
-                    }
-                }
-                if (itemQuery.isNotBlank()) {
-                    Text(if (matches.isEmpty()) tr("No matching item found.", "कोई मिलता-जुलता सामान नहीं मिला।") else tr("Check the matches before creating another SKU.", "नया SKU बनाने से पहले मिलते-जुलते सामान देखें।"), color = Muted, fontSize = 13.sp)
-                    OutlinedButton(onClick = { startLine(null, false) }, Modifier.fillMaxWidth()) { Text(tr("Create new product", "नया सामान बनाएँ")) }
-                }
-            } }, confirmButton = { TextButton(onClick = { picker = false }) { Text(tr("Close", "बंद करें")) } })
+    }
+    if (measureEditIndex in lines.indices) {
+        val line = lines[measureEditIndex]
+        PurchaseMeasureDialog(line = line, onDismiss = { measureEditIndex = -1 }) { updated ->
+            lines[measureEditIndex] = updated
+            measureEditIndex = -1
+        }
     }
     editLine?.let { line ->
-        PurchaseLineDialog(line, existingProducts = products, onDismiss = { editLine = null }) { updated ->
-            if (editIndex >= 0) lines[editIndex] = updated else lines.add(updated)
-            editLine = null
+        key(line) {
+            PurchaseLineDialog(line, existingProducts = products, editing = editIndex >= 0, onDismiss = {
+                editLine = null
+            }) { updated ->
+                if (editIndex >= 0) lines[editIndex] = updated else lines.add(updated)
+                editLine = null
+            }
         }
     }
     if (showHistory) {
@@ -280,13 +483,103 @@ internal fun ProcurementScreen(
                         HorizontalDivider()
                     }
                 }
-                if (overview.purchases.isEmpty()) item { Text(tr("No purchases yet", "अभी कोई खरीद नहीं")) }
+                if (overview.purchases.isEmpty()) item {
+                    Text(if (loading) tr("Loading purchases…", "खरीद लोड हो रही है…") else if (error != null) tr("Could not load purchases", "खरीद लोड नहीं हुई") else tr("No purchases yet", "अभी कोई खरीद नहीं"))
+                }
             } }, confirmButton = { TextButton(onClick = { showHistory = false }) { Text(tr("Close", "बंद करें")) } })
     }
     saved?.let { result ->
         AlertDialog(onDismissRequest = onSaved, title = { Text(tr("Purchase saved", "खरीद सहेजी गई")) },
             text = { Text("${result.number}\n${money(result.total)} · ${tr("Due", "बाकी")} ${money(result.due)}") },
             confirmButton = { TextButton(onClick = onSaved) { Text(tr("Done", "हो गया")) } })
+    }
+}
+
+@Composable
+private fun ProcurementNewProductForm(
+    padding: PaddingValues,
+    initialName: String,
+    products: List<Product>,
+    lines: List<PurchaseLine>,
+    onTakePhoto: ((String, Bitmap) -> Unit) -> Unit,
+    onChoosePhoto: ((String, Bitmap) -> Unit) -> Unit,
+    onBack: () -> Unit,
+    onAdd: (PurchaseLine) -> Unit
+) {
+    var name by remember { mutableStateOf(initialName) }
+    var variant by remember { mutableStateOf("") }
+    var category by remember { mutableStateOf("") }
+    var price by remember { mutableStateOf("") }
+    var cost by remember { mutableStateOf("") }
+    var quantity by remember { mutableStateOf("") }
+    var unit by remember { mutableStateOf("") }
+    var pricingUnit by remember { mutableStateOf("") }
+    var fractional by remember { mutableStateOf(false) }
+    var photo by remember { mutableStateOf<Bitmap?>(null) }
+    var imageBase64 by remember { mutableStateOf("") }
+    var error by remember { mutableStateOf<String?>(null) }
+
+    val duplicateMessage = tr("This product and variant already exists. Select it from the catalogue.", "यह सामान और वेरिएंट पहले से मौजूद है।")
+    val invalidMessage = tr("Enter a valid quantity, purchase cost and whole-rupee selling price.", "सही मात्रा, खरीद लागत और पूर्ण रुपये की विक्रय कीमत भरें।")
+    val usePhoto: (String, Bitmap) -> Unit = { encoded, bitmap ->
+        imageBase64 = encoded
+        photo = bitmap
+    }
+
+    AddProductScreen(
+        padding = padding, connected = true, saving = false,
+        name = name, sizeVariant = variant, category = category, price = price, cost = cost,
+        stock = quantity, fractionalQuantity = fractional, unit = unit, pricingUnit = pricingUnit,
+        photo = photo, assistantUsesSourceField = true,
+        onTakePhoto = { onTakePhoto(usePhoto) }, onChoosePhoto = { onChoosePhoto(usePhoto) },
+        onName = { name = it }, onSizeVariant = { variant = it }, onCategory = { category = it },
+        onPrice = { price = it }, onCost = { cost = it }, onStock = { quantity = it },
+        onFractionalQuantity = { fractional = it },
+        onUnit = { selected ->
+            unit = selected
+            fractional = selected != "PIECE"
+            if (selected != "PIECE" && pricingUnit != selected) pricingUnit = ""
+        },
+        onPricingUnit = { pricingUnit = it },
+        onBack = onBack,
+        onClear = {
+            name = ""; variant = ""; category = ""; price = ""; cost = ""; quantity = ""
+            unit = ""; pricingUnit = ""; fractional = false; photo = null; imageBase64 = ""
+        },
+        onSave = {
+            val productName = name.trim()
+            val productVariant = variant.trim()
+            val qty = priceNumber(quantity)
+            val purchaseCost = priceNumber(cost)?.takeIf { it <= 100000000 }
+            val selling = price.toBigDecimalOrNull()?.let { runCatching { it.intValueExact() }.getOrNull() }?.takeIf { it >= 0 }
+            val duplicate = products.any { it.name.trim().equals(productName, true) && it.sizeVariant.trim().equals(productVariant, true) } ||
+                lines.any { it.sku.isBlank() && it.name.trim().equals(productName, true) && it.sizeVariant.trim().equals(productVariant, true) }
+            when {
+                duplicate -> error = duplicateMessage
+                productName.length > 120 || category.length > 100 || !validQuantity(qty, unit) || (!fractional && qty!! % 1.0 != 0.0) || purchaseCost == null || selling == null ->
+                    error = invalidMessage
+                else -> onAdd(PurchaseLine("", productName, productVariant, category, unit, pricingUnit, qty!!, 0.0,
+                    purchaseCost, selling, imageBase64 = imageBase64, fractionalQuantity = fractional))
+            }
+        }
+    )
+    error?.let { message ->
+        AlertDialog(onDismissRequest = { error = null }, title = { Text(tr("Check product details", "सामान की जानकारी जाँचें")) },
+            text = { Text(message) },
+            confirmButton = { TextButton(onClick = { error = null }) { Text(tr("OK", "ठीक है")) } })
+    }
+}
+
+@Composable
+private fun PurchasePriceRow(label: String, base: String, withTransportation: String?, onEdit: () -> Unit) {
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Text(label, Modifier.weight(1f), color = Muted, fontSize = 13.sp)
+        Text(base, Modifier.weight(1f).clickable(onClick = onEdit).padding(vertical = 4.dp),
+            color = Ink, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+        if (withTransportation != null) {
+            Text(withTransportation, Modifier.weight(1.15f), color = Color(0xFF217A45),
+                fontSize = 15.sp, fontWeight = FontWeight.Bold)
+        }
     }
 }
 
@@ -308,8 +601,187 @@ private fun AmountRow(label: String, value: String, color: Color = Ink) {
     }
 }
 
+internal fun updatePurchasePrices(line: PurchaseLine, source: PriceTarget, value: String, calculatedPrice: String? = null): PurchaseLine? {
+    val costText = if (source == PriceTarget.COST) value else calculatedPrice ?: line.unitCost.toString()
+    val sellingText = if (source == PriceTarget.SELLING) value else calculatedPrice ?: line.sellingPrice.toString()
+    val cost = priceNumber(costText)?.takeIf { it <= 100000000 } ?: return null
+    val selling = sellingText.toIntOrNull()?.takeIf { it >= 0 } ?: return null
+    return line.copy(unitCost = cost, sellingPrice = selling)
+}
+
 @Composable
-private fun PurchaseLineDialog(line: PurchaseLine, existingProducts: List<Product>, onDismiss: () -> Unit, onSave: (PurchaseLine) -> Unit) {
+private fun PurchasePriceDialog(line: PurchaseLine, target: PriceTarget, transportationIncluded: Boolean, onDismiss: () -> Unit, onSave: (PurchaseLine) -> Unit) {
+    val editingCost = target == PriceTarget.COST
+    val label = if (editingCost) tr("Cost price", "खरीद कीमत") else tr("Selling price", "विक्रय कीमत")
+    val calculatedTarget = if (editingCost) PriceTarget.SELLING else PriceTarget.COST
+    var value by remember { mutableStateOf(if (editingCost) formatQuantity(line.unitCost) else line.sellingPrice.toString()) }
+    var showAssistant by remember { mutableStateOf(false) }
+    val result = updatePurchasePrices(line, target, value)
+    if (showAssistant) {
+        PriceAssistantDialog(
+            calculatedTarget,
+            value,
+            onDismiss = { showAssistant = false },
+            isValidResult = { updatePurchasePrices(line, target, value, it.toString()) != null }
+        ) { calculated ->
+            updatePurchasePrices(line, target, value, calculated)?.let(onSave)
+        }
+        return
+    }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(label) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                OutlinedTextField(value, { value = it }, Modifier.fillMaxWidth(),
+                    label = { Text(if (transportationIncluded) "$label (₹, ${tr("before freight", "परिवहन से पहले")})" else "$label (₹)") }, singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = if (editingCost) KeyboardType.Decimal else KeyboardType.Number),
+                    trailingIcon = {
+                        PriceAssistantIcon(calculatedTarget, updatePurchasePrices(line, target, value) != null && calculatePrice(value, "0", calculatedTarget) != null) { showAssistant = true }
+                    })
+            }
+        },
+        confirmButton = { TextButton(onClick = { result?.let(onSave) }, enabled = result != null) { Text(tr("Save", "सहेजें")) } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text(tr("Cancel", "रद्द करें")) } }
+    )
+}
+
+@Composable
+private fun PurchaseMeasureDialog(line: PurchaseLine, onDismiss: () -> Unit, onSave: (PurchaseLine) -> Unit) {
+    val isKg = line.pricingUnit == "KG"
+    if (isKg) {
+        val totalGrams = (line.measureQuantity * 1000).roundToInt().coerceAtLeast(0)
+        val initialKg = if (line.measureQuantity > 0) (totalGrams / 1000).toString() else ""
+        val initialGrams = if (line.measureQuantity > 0 && totalGrams % 1000 > 0) (totalGrams % 1000).toString() else ""
+        var kilogramsText by remember { mutableStateOf(initialKg) }
+        var gramsText by remember { mutableStateOf(initialGrams) }
+
+        val kg = kilogramsText.toIntOrNull() ?: 0
+        val grams = gramsText.toIntOrNull() ?: 0
+        val validGrams = grams in 0..999
+        val totalKg = kg + grams / 1000.0
+        val isValid = validGrams && totalKg > 0 && totalKg <= 100000
+
+        AlertDialog(
+            onDismissRequest = onDismiss,
+            title = { Text(tr("Enter weight", "वज़न दर्ज करें")) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        listOf(line.name, line.sizeVariant).filter(String::isNotBlank).joinToString(" · ") +
+                            " (${formatQuantity(line.quantity)} ${unitShort(line.unit)})",
+                        color = Muted,
+                        fontSize = 14.sp
+                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        OutlinedTextField(
+                            value = kilogramsText,
+                            onValueChange = { input -> kilogramsText = input.filter(Char::isDigit).take(6) },
+                            modifier = Modifier.weight(1f),
+                            singleLine = true,
+                            label = { Text(tr("kg", "किलो")) },
+                            placeholder = { Text("0") },
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            textStyle = androidx.compose.ui.text.TextStyle(fontSize = 20.sp, fontWeight = FontWeight.Bold),
+                            shape = RoundedCornerShape(12.dp)
+                        )
+                        Text("kg", color = Ink, fontWeight = FontWeight.SemiBold)
+                        OutlinedTextField(
+                            value = gramsText,
+                            onValueChange = { input -> gramsText = input.filter(Char::isDigit).take(3) },
+                            modifier = Modifier.weight(1f),
+                            singleLine = true,
+                            label = { Text(tr("g", "ग्राम")) },
+                            placeholder = { Text("0") },
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            textStyle = androidx.compose.ui.text.TextStyle(fontSize = 20.sp, fontWeight = FontWeight.Bold),
+                            shape = RoundedCornerShape(12.dp)
+                        )
+                        Text("g", color = Ink, fontWeight = FontWeight.SemiBold)
+                    }
+                    if (isValid) {
+                        val lineTotal = totalKg * line.unitCost
+                        Text(
+                            "${tr("Weight cost", "वज़न की लागत")}: ${money(lineTotal)}",
+                            color = Color(0xFF217A45),
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 14.sp
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        if (isValid) {
+                            onSave(line.copy(measureQuantity = totalKg))
+                        }
+                    },
+                    enabled = isValid
+                ) {
+                    Text(tr("Save", "सहेजें"))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = onDismiss) {
+                    Text(tr("Cancel", "रद्द करें"))
+                }
+            }
+        )
+    } else {
+        var measureText by remember { mutableStateOf(if (line.measureQuantity == 0.0) "" else formatQuantity(line.measureQuantity)) }
+        val measured = priceNumber(measureText)
+        val isValid = validQuantity(measured, line.pricingUnit)
+
+        AlertDialog(
+            onDismissRequest = onDismiss,
+            title = { Text("${tr("Enter total measure", "कुल माप दर्ज करें")} (${unitShort(line.pricingUnit)})") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        listOf(line.name, line.sizeVariant).filter(String::isNotBlank).joinToString(" · ") +
+                            " (${formatQuantity(line.quantity)} ${unitShort(line.unit)})",
+                        color = Muted,
+                        fontSize = 14.sp
+                    )
+                    OutlinedTextField(
+                        value = measureText,
+                        onValueChange = { measureText = it },
+                        modifier = Modifier.fillMaxWidth(),
+                        singleLine = true,
+                        label = { Text("${tr("Total measure", "कुल माप")} (${unitShort(line.pricingUnit)})") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        textStyle = androidx.compose.ui.text.TextStyle(fontSize = 20.sp, fontWeight = FontWeight.Bold),
+                        shape = RoundedCornerShape(12.dp)
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        if (isValid && measured != null) {
+                            onSave(line.copy(measureQuantity = measured))
+                        }
+                    },
+                    enabled = isValid
+                ) {
+                    Text(tr("Save", "सहेजें"))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = onDismiss) {
+                    Text(tr("Cancel", "रद्द करें"))
+                }
+            }
+        )
+    }
+}
+
+@Composable
+private fun PurchaseLineDialog(line: PurchaseLine, existingProducts: List<Product>, editing: Boolean, onDismiss: () -> Unit, onSave: (PurchaseLine) -> Unit) {
     val isNew = line.sku.isBlank()
     var name by remember { mutableStateOf(line.name) }
     var variant by remember { mutableStateOf(line.sizeVariant) }
@@ -319,15 +791,32 @@ private fun PurchaseLineDialog(line: PurchaseLine, existingProducts: List<Produc
     var pricing by remember { mutableStateOf(line.pricingUnit) }
     var quantity by remember { mutableStateOf(if (line.quantity == 0.0) "" else formatQuantity(line.quantity)) }
     var measure by remember { mutableStateOf(if (line.measureQuantity == 0.0) "" else formatQuantity(line.measureQuantity)) }
-    var cost by remember { mutableStateOf(if (line.unitCost == 0.0) "" else formatQuantity(line.unitCost)) }
-    var sell by remember { mutableStateOf(if (line.sellingPrice == 0) "" else line.sellingPrice.toString()) }
+    val totalGrams = (line.measureQuantity * 1000).roundToInt().coerceAtLeast(0)
+    var kgText by remember { mutableStateOf(if (line.measureQuantity > 0 && line.pricingUnit == "KG") (totalGrams / 1000).toString() else "") }
+    var gText by remember { mutableStateOf(if (line.measureQuantity > 0 && line.pricingUnit == "KG" && totalGrams % 1000 > 0) (totalGrams % 1000).toString() else "") }
+    var cost by remember { mutableStateOf(formatQuantity(line.unitCost)) }
+    var sell by remember { mutableStateOf(line.sellingPrice.toString()) }
+    var priceTarget by remember { mutableStateOf<PriceTarget?>(null) }
     val qty = priceNumber(quantity)
-    val measured = priceNumber(measure)
+    val kgVal = kgText.toIntOrNull() ?: 0
+    val gVal = gText.toIntOrNull() ?: 0
+    val measured = if (pricing == "KG") {
+        (kgVal + gVal / 1000.0).takeIf { it > 0 && gVal in 0..999 }
+    } else {
+        priceNumber(measure)
+    }
     val purchaseCost = priceNumber(cost)?.takeIf { it <= 100000000 }
     val sellingPrice = sell.toIntOrNull()
     val duplicate = isNew && existingProducts.any { it.name.trim().equals(name.trim(), true) && it.sizeVariant.trim().equals(variant.trim(), true) }
     val valid = name.isNotBlank() && category.isNotBlank() && !duplicate && validQuantity(qty, unit) && purchaseCost != null &&
-        (unit == pricing || validQuantity(measured, pricing)) && (!isNew || (sellingPrice != null && sellingPrice >= 0))
+        (unit == pricing || validQuantity(measured, pricing)) && (sellingPrice != null && sellingPrice >= 0) && (line.sourceSku.isBlank() || variant.isNotBlank())
+    priceTarget?.let { target ->
+        PriceAssistantDialog(target, if (target == PriceTarget.COST) sell else cost, onDismiss = { priceTarget = null }) { result ->
+            if (target == PriceTarget.COST) cost = result else sell = result
+            priceTarget = null
+        }
+        return
+    }
     AlertDialog(onDismissRequest = onDismiss, title = { Text(if (isNew) tr("New SKU", "नया SKU") else line.name) },
         text = { Column(Modifier.heightIn(max = 460.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             if (isNew) {
@@ -347,22 +836,57 @@ private fun PurchaseLineDialog(line: PurchaseLine, existingProducts: List<Produc
                 UnitChoices(unit, listOf("PIECE", "METRE", "KG")) { unit = it; if (unit != "PIECE") pricing = unit }
                 Text(tr("Price in", "कीमत की इकाई"), color = Ink, fontWeight = FontWeight.Bold)
                 UnitChoices(pricing, if (unit == "PIECE") listOf("PIECE", "METRE", "KG") else listOf(unit)) { pricing = it }
-                OutlinedTextField(sell, { sell = it }, label = { Text(tr("Selling price (₹)", "विक्रय कीमत (₹)")) }, singleLine = true,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number))
                 if (duplicate) Text(tr("This product and variant already exists. Choose it from search.", "यह वेरिएंट पहले से मौजूद है।"), color = MaterialTheme.colorScheme.error)
             }
             OutlinedTextField(quantity, { quantity = it }, label = { Text("${tr("Quantity", "मात्रा")} (${unitShort(unit)})") }, singleLine = true,
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal))
-            if (unit != pricing) OutlinedTextField(measure, { measure = it }, label = { Text("${tr("Total measure", "कुल माप")} (${unitShort(pricing)})") },
-                singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal))
+            if (unit != pricing) {
+                if (pricing == "KG") {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedTextField(
+                            value = kgText,
+                            onValueChange = { input -> kgText = input.filter(Char::isDigit).take(6) },
+                            modifier = Modifier.weight(1f),
+                            singleLine = true,
+                            label = { Text(tr("Weight (kg)", "वज़न (किलो)")) },
+                            placeholder = { Text("0") },
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number)
+                        )
+                        Text("kg", color = Ink, fontWeight = FontWeight.SemiBold)
+                        OutlinedTextField(
+                            value = gText,
+                            onValueChange = { input -> gText = input.filter(Char::isDigit).take(3) },
+                            modifier = Modifier.weight(1f),
+                            singleLine = true,
+                            label = { Text(tr("Weight (g)", "वज़न (ग्राम)")) },
+                            placeholder = { Text("0") },
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number)
+                        )
+                        Text("g", color = Ink, fontWeight = FontWeight.SemiBold)
+                    }
+                } else {
+                    OutlinedTextField(measure, { measure = it }, label = { Text("${tr("Total measure", "कुल माप")} (${unitShort(pricing)})") },
+                        singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal))
+                }
+            }
             OutlinedTextField(cost, { cost = it }, label = { Text("${tr("Purchase cost", "खरीद लागत")}/${unitShort(pricing)} (₹)") }, singleLine = true,
+                trailingIcon = {
+                    PriceAssistantIcon(PriceTarget.SELLING, purchaseCost != null && calculatePrice(cost, "0", PriceTarget.SELLING) != null) { priceTarget = PriceTarget.SELLING }
+                },
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal))
+            OutlinedTextField(sell, { sell = it }, label = { Text(tr("Selling price (₹)", "विक्रय कीमत (₹)")) }, singleLine = true,
+                trailingIcon = {
+                    PriceAssistantIcon(PriceTarget.COST, sellingPrice != null && sellingPrice >= 0 && calculatePrice(sell, "0", PriceTarget.COST) != null) { priceTarget = PriceTarget.COST }
+                },
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number))
             if (valid) AmountRow(tr("Line total", "कुल"), money((if (unit == pricing) qty!! else measured!!) * purchaseCost!!))
         } },
         confirmButton = { TextButton(onClick = {
-            onSave(PurchaseLine(line.sku, name.trim(), variant.trim(), category.trim(), unit, pricing, qty!!,
-                if (unit == pricing) 0.0 else measured!!, purchaseCost!!, sellingPrice ?: line.sellingPrice, line.sourceSku))
-        }, enabled = valid) { Text(tr("Add item", "सामान जोड़ें")) } },
+            onSave(line.copy(name = name.trim(), sizeVariant = variant.trim(), category = category.trim(), unit = unit,
+                pricingUnit = pricing, quantity = qty!!, measureQuantity = if (unit == pricing) 0.0 else measured!!,
+                unitCost = purchaseCost!!, sellingPrice = sellingPrice ?: line.sellingPrice,
+                fractionalQuantity = unit != "PIECE" && line.fractionalQuantity))
+        }, enabled = valid) { Text(if (editing) tr("Save", "सहेजें") else tr("Add item", "सामान जोड़ें")) } },
         dismissButton = { TextButton(onClick = onDismiss) { Text(tr("Cancel", "रद्द करें")) } })
 }
 

@@ -87,6 +87,7 @@ fun AddProductScreen(
     photo: Bitmap?,
     variantMode: Boolean = false,
     loadingVariantPhoto: Boolean = false,
+    assistantUsesSourceField: Boolean = false,
     onTakePhoto: () -> Unit,
     onChoosePhoto: () -> Unit,
     onName: (String) -> Unit,
@@ -278,11 +279,15 @@ fun AddProductScreen(
                         },
                         enabled = canEnterPrice,
                         label = { Text(if (pricingUnit.isBlank()) tr("Cost price (₹)", "लागत कीमत (₹)") else tr("Cost / ${unitShort(pricingUnit)} ₹", "लागत / ${unitHindi(pricingUnit)} ₹"), maxLines = 1, fontSize = 13.sp) },
-                        trailingIcon = { PriceAssistantIcon(PriceTarget.COST, canEnterPrice && calculatePrice(price, "0", PriceTarget.COST) != null) {
-                            keyboard?.hide()
-                            focusManager.clearFocus()
-                            priceTarget = PriceTarget.COST
-                        } },
+                        trailingIcon = {
+                            val target = if (assistantUsesSourceField) PriceTarget.SELLING else PriceTarget.COST
+                            val source = if (assistantUsesSourceField) cost else price
+                            PriceAssistantIcon(target, canEnterPrice && calculatePrice(source, "0", target) != null) {
+                                keyboard?.hide()
+                                focusManager.clearFocus()
+                                priceTarget = target
+                            }
+                        },
                         singleLine = true,
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal, imeAction = ImeAction.Next),
                         keyboardActions = KeyboardActions(onNext = { priceFocus.requestFocus() }),
@@ -294,11 +299,15 @@ fun AddProductScreen(
                         },
                         enabled = canEnterPrice,
                         label = { Text(if (pricingUnit.isBlank()) tr("Selling price (₹)", "विक्रय कीमत (₹)") else tr("Selling price / ${unitShort(pricingUnit)} ₹", "विक्रय मूल्य / ${unitHindi(pricingUnit)} ₹"), maxLines = 1, fontSize = 13.sp) },
-                        trailingIcon = { PriceAssistantIcon(PriceTarget.SELLING, canEnterPrice && calculatePrice(cost, "0", PriceTarget.SELLING) != null) {
-                            keyboard?.hide()
-                            focusManager.clearFocus()
-                            priceTarget = PriceTarget.SELLING
-                        } },
+                        trailingIcon = {
+                            val target = if (assistantUsesSourceField) PriceTarget.COST else PriceTarget.SELLING
+                            val source = if (assistantUsesSourceField) price else cost
+                            PriceAssistantIcon(target, canEnterPrice && calculatePrice(source, "0", target) != null) {
+                                keyboard?.hide()
+                                focusManager.clearFocus()
+                                priceTarget = target
+                            }
+                        },
                         singleLine = true,
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal, imeAction = ImeAction.Done),
                         keyboardActions = KeyboardActions(onDone = { keyboard?.hide(); focusManager.clearFocus() }),

@@ -60,12 +60,13 @@ internal fun PriceAssistantDialog(
     target: PriceTarget,
     sourcePrice: String,
     onDismiss: () -> Unit,
+    isValidResult: (Int) -> Boolean = { true },
     onApply: (String) -> Unit
 ) {
     val base = sourcePrice
     var percentage by remember(target) { mutableStateOf("") }
     val selling = target == PriceTarget.SELLING
-    val result = calculatePrice(base, percentage, target)
+    val result = calculatePrice(base, percentage, target)?.takeIf(isValidResult)
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(if (selling) tr("Calculate selling price", "विक्रय कीमत की गणना") else tr("Calculate cost price", "लागत कीमत की गणना"), color = Ink, fontWeight = FontWeight.Bold) },

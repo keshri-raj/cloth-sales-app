@@ -25,6 +25,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.Print
 import androidx.compose.material.icons.rounded.QrCode2
@@ -453,7 +454,7 @@ private fun CatalogFilterChip(label: String, selected: Boolean, alertColor: Bool
 }
 
 @Composable
-private fun CatalogProductRow(
+internal fun CatalogProductRow(
     product: Product,
     imageLoader: suspend (String) -> ByteArray?,
     selectionMode: Boolean,
@@ -465,9 +466,14 @@ private fun CatalogProductRow(
     onDetails: () -> Unit,
     onShowQr: () -> Unit,
     onAddStock: () -> Unit,
-    onRequestRestock: () -> Unit
+    onRequestRestock: () -> Unit,
+    actionLabel: String = tr("Stock", "स्टॉक"),
+    showStockAndQr: Boolean = true,
+    onAddVariant: (() -> Unit)? = null,
+    stockSelected: Boolean = false,
+    variantSelected: Boolean = false
 ) {
-    val qrBitmap = remember(product.sku) { createQrBitmap(product.sku).asImageBitmap() }
+    val qrBitmap = if (showStockAndQr) remember(product.sku) { createQrBitmap(product.sku).asImageBitmap() } else null
     val priceUnit = product.priceUnit()
     val price = "₹${product.price} / ${if (priceUnit == "PIECE") "pc" else unitShort(priceUnit)}"
     val stockUnit = product.quantityUnit()
@@ -487,11 +493,13 @@ private fun CatalogProductRow(
         fun spSize(value: Float) = (value * scale).sp
 
         val thumbSize = dpSize(100f)
-        val actionWidth = dpSize(64f)
+        val actionWidth = dpSize(if (onAddVariant != null) 96f else 64f)
+        val actionHeight = dpSize(if (onAddVariant != null) 48f else 30f)
         val qrSize = dpSize(54f)
         val gap = dpSize(10f)
         val padding = dpSize(10f)
         val smallPhone = maxWidth < 390.dp
+        val actionFontSize = spSize(if (onAddVariant != null) 13f else if (smallPhone) 10f else 11f)
 
         Surface(
             modifier = Modifier.fillMaxWidth().clickable {
@@ -561,7 +569,7 @@ private fun CatalogProductRow(
                                 overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.weight(1f)
                             )
-                            Column(horizontalAlignment = Alignment.End) {
+                            if (showStockAndQr) Column(horizontalAlignment = Alignment.End) {
                                 Text(
                                     stockAmount,
                                     color = when {
@@ -597,7 +605,29 @@ private fun CatalogProductRow(
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.spacedBy(dpSize(4f))
                     ) {
-                        if (selectionMode) {
+                        if (onAddVariant != null) {
+                            listOf(
+                                Triple(actionLabel, stockSelected, onAddStock),
+                                Triple(tr("Variant", "वेरिएंट"), variantSelected, onAddVariant)
+                            ).forEach { (label, checked, onClick) ->
+                                val color = if (checked) Color(0xFF217A45) else Ink
+                                OutlinedButton(
+                                    onClick = onClick,
+                                    modifier = Modifier.fillMaxWidth().height(actionHeight),
+                                    shape = CircleShape,
+                                    contentPadding = PaddingValues(horizontal = dpSize(3f), vertical = 0.dp),
+                                    border = BorderStroke(dpSize(1f), color),
+                                    colors = androidx.compose.material3.ButtonDefaults.outlinedButtonColors(
+                                        containerColor = if (checked) Color(0xFFE1F2E5) else Color.Transparent,
+                                        contentColor = color
+                                    )
+                                ) {
+                                    Icon(if (checked) Icons.Rounded.Check else Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(dpSize(14f)))
+                                    Spacer(Modifier.width(dpSize(2f)))
+                                    Text(label, fontSize = actionFontSize, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                                }
+                            }
+                        } else if (selectionMode) {
                             Checkbox(
                                 checked = selected,
                                 onCheckedChange = { onToggleSelection() },
@@ -606,7 +636,7 @@ private fun CatalogProductRow(
                         } else if (isAdministrator) {
                             Button(
                                 onClick = onAddStock,
-                                modifier = Modifier.fillMaxWidth().height(dpSize(30f)),
+                                modifier = Modifier.fillMaxWidth().height(actionHeight),
                                 shape = CircleShape,
                                 contentPadding = PaddingValues(horizontal = dpSize(4f), vertical = 0.dp),
                                 colors = androidx.compose.material3.ButtonDefaults.buttonColors(
@@ -616,7 +646,7 @@ private fun CatalogProductRow(
                             ) {
                                 Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(dpSize(14f)))
                                 Spacer(Modifier.width(dpSize(2f)))
-                                Text(tr("Stock", "स्टॉक"), fontSize = spSize(if (smallPhone) 10f else 11f), fontWeight = FontWeight.SemiBold, maxLines = 1)
+                                Text(actionLabel, fontSize = actionFontSize, fontWeight = FontWeight.SemiBold, maxLines = 1)
                             }
                         } else if ((isOutOfStock || isLowStock) && !isAdministrator) {
                             OutlinedButton(
@@ -637,7 +667,7 @@ private fun CatalogProductRow(
                         } else {
                             Spacer(Modifier.height(dpSize(30f)))
                         }
-                        Surface(
+                        if (qrBitmap != null) Surface(
                             modifier = Modifier.size(qrSize).clickable(onClick = onShowQr),
                             shape = RoundedCornerShape(dpSize(12f)),
                             color = Color.White,

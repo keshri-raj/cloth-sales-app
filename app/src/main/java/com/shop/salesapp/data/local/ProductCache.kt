@@ -33,7 +33,9 @@ object ProductCache {
                     pricingUnit = row.optString("pricingUnit"),
                     sizeVariant = row.optString("sizeVariant"),
                     dateAdded = row.optString("dateAdded"),
-                    costPrice = row.optDouble("costPrice").toInt()
+                    costPrice = row.optDouble("costPrice").toInt(),
+                    lastPurchaseRate = row.optDouble("lastPurchaseRate").takeIf { it.isFinite() },
+                    baseSellingPrice = row.optInt("baseSellingPrice", -1).takeIf { it >= 0 }
                 )
             }
         }.getOrDefault(emptyList())
@@ -57,6 +59,8 @@ object ProductCache {
                     .put("sizeVariant", product.sizeVariant)
                     .put("dateAdded", product.dateAdded)
                     .put("costPrice", product.costPrice)
+                    .put("lastPurchaseRate", product.lastPurchaseRate ?: JSONObject.NULL)
+                    .put("baseSellingPrice", product.baseSellingPrice ?: JSONObject.NULL)
             )
         }
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)

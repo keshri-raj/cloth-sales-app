@@ -22,7 +22,7 @@ private fun distance(first: String, second: String): Int {
 
 internal fun similarCatalogProducts(query: String, products: List<Product>): List<Product> {
     val normalized = normalize(query)
-    if (normalized.isBlank()) return products.sortedBy { it.name.lowercase(Locale.ROOT) }.take(40)
+    if (normalized.isBlank()) return products.sortedWith(compareBy<Product> { it.name.lowercase(Locale.ROOT) }.thenBy { it.sizeVariant }.thenBy { it.sku })
     val terms = normalized.split(' ')
     return products.mapNotNull { product ->
         val name = normalize(product.name)
@@ -50,5 +50,5 @@ internal fun similarCatalogProducts(query: String, products: List<Product>): Lis
         }
         if (score == 0) null else product to score
     }.sortedWith(compareByDescending<Pair<Product, Int>> { it.second }.thenBy { it.first.name }.thenBy { it.first.sizeVariant })
-        .take(40).map { it.first }
+        .map { it.first }
 }

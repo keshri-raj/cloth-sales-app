@@ -22,7 +22,9 @@ data class Product(
     val pricingUnit: String = "",
     val sizeVariant: String = "",
     val dateAdded: String = "",
-    val costPrice: Int = 0
+    val costPrice: Int = 0,
+    val lastPurchaseRate: Double? = null,
+    val baseSellingPrice: Int? = null
 )
 data class ShopSession(val email: String, val role: String)
 data class DeletionRequest(
@@ -182,7 +184,9 @@ class ShopApiClient(baseUrl: String) {
                 pricingUnit = row.optString("pricingUnit"),
                 sizeVariant = row.optString("sizeVariant"),
                 dateAdded = row.optString("dateAdded"),
-                costPrice = row.optDouble("costPrice").toInt()
+                costPrice = row.optDouble("costPrice").toInt(),
+                lastPurchaseRate = row.optDouble("lastPurchaseRate").takeIf { it.isFinite() },
+                baseSellingPrice = row.optInt("baseSellingPrice", -1).takeIf { it >= 0 }
             )
         }
     }
@@ -340,18 +344,24 @@ class ShopApiClient(baseUrl: String) {
         )
     }
 
+    fun createSupplier(idToken: String, supplier: Supplier): Supplier {
+        val result = request("createSupplier", idToken, JSONObject().put("name", supplier.name).put("phone", supplier.phone))
+        return Supplier(result.getString("id"), result.getString("name"), result.optString("phone"))
+    }
+
     fun createProcurement(idToken: String, purchase: PurchaseRequest): PurchaseResult {
         val items = JSONArray(purchase.items.map { item ->
             JSONObject().put("sku", item.sku).put("name", item.name).put("sizeVariant", item.sizeVariant)
                 .put("category", item.category).put("unit", item.unit).put("pricingUnit", item.pricingUnit)
                 .put("quantity", item.quantity).put("measureQuantity", item.measureQuantity)
-                .put("unitCost", item.unitCost).put("sellingPrice", item.sellingPrice).put("sourceSku", item.sourceSku)
+                .put("unitCost", item.unitCost).put("sellingPrice", item.sellingPrice).put("sourceSku", item.sourceSku).put("originalSellingPrice", item.originalSellingPrice ?: JSONObject.NULL)
+                .put("imageBase64", item.imageBase64).put("fractionalQuantity", item.fractionalQuantity)
         })
         val result = request("createProcurement", idToken, JSONObject()
             .put("requestId", purchase.requestId)
             .put("supplier", JSONObject().put("id", purchase.supplier.id).put("name", purchase.supplier.name).put("phone", purchase.supplier.phone))
             .put("items", items).put("invoiceReference", purchase.invoiceReference)
-            .put("paid", purchase.paid).put("method", purchase.method))
+            .put("paid", purchase.paid).put("method", purchase.method).put("transportationCost", purchase.transportationCost).put("transportationPaidSeparately", purchase.transportationPaidSeparately))
         return PurchaseResult(result.getString("number"), result.getDouble("total"), result.getDouble("due"))
     }
 
