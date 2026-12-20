@@ -36,6 +36,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Checkbox
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.OutlinedButton
@@ -44,6 +45,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateMapOf
@@ -471,7 +473,8 @@ internal fun CatalogProductRow(
     showStockAndQr: Boolean = true,
     onAddVariant: (() -> Unit)? = null,
     stockSelected: Boolean = false,
-    variantSelected: Boolean = false
+    variantSelected: Boolean = false,
+    showLeftCheckbox: Boolean = false
 ) {
     val qrBitmap = if (showStockAndQr) remember(product.sku) { createQrBitmap(product.sku).asImageBitmap() } else null
     val priceUnit = product.priceUnit()
@@ -492,14 +495,14 @@ internal fun CatalogProductRow(
         fun dpSize(value: Float) = (value * scale).dp
         fun spSize(value: Float) = (value * scale).sp
 
-        val thumbSize = dpSize(100f)
-        val actionWidth = dpSize(if (onAddVariant != null) 96f else 64f)
-        val actionHeight = dpSize(if (onAddVariant != null) 48f else 30f)
+        val thumbSize = dpSize(if (showLeftCheckbox) 80f else 100f)
+        val actionWidth = dpSize(if (showLeftCheckbox) 58f else if (onAddVariant != null) 96f else 64f)
+        val actionHeight = dpSize(if (showLeftCheckbox) 26f else if (onAddVariant != null) 48f else 30f)
         val qrSize = dpSize(54f)
         val gap = dpSize(10f)
         val padding = dpSize(10f)
         val smallPhone = maxWidth < 390.dp
-        val actionFontSize = spSize(if (onAddVariant != null) 13f else if (smallPhone) 10f else 11f)
+        val actionFontSize = spSize(if (showLeftCheckbox) 10f else if (onAddVariant != null) 13f else if (smallPhone) 10f else 11f)
 
         Surface(
             modifier = Modifier.fillMaxWidth().clickable {
@@ -515,12 +518,38 @@ internal fun CatalogProductRow(
                     horizontalArrangement = Arrangement.spacedBy(gap),
                     verticalAlignment = Alignment.Top
                 ) {
-                    Column(
-                        modifier = Modifier.width(thumbSize),
-                        horizontalAlignment = Alignment.CenterHorizontally
-                    ) {
-                        Box(Modifier.size(thumbSize).clip(RoundedCornerShape(dpSize(12f)))) {
-                            BillClothThumbnail(product, imageLoader, Modifier.fillMaxSize())
+                    if (showLeftCheckbox) {
+                        Row(
+                            verticalAlignment = Alignment.Top,
+                            horizontalArrangement = Arrangement.spacedBy(0.dp)
+                        ) {
+                            Checkbox(
+                                checked = stockSelected,
+                                onCheckedChange = { onAddStock() },
+                                colors = androidx.compose.material3.CheckboxDefaults.colors(
+                                    checkedColor = Color(0xFF217A45)
+                                ),
+                                modifier = Modifier
+                                    .align(Alignment.Top)
+                                    .size(22.dp)
+                            )
+                            Column(
+                                modifier = Modifier.width(thumbSize),
+                                horizontalAlignment = Alignment.CenterHorizontally
+                            ) {
+                                Box(Modifier.size(thumbSize).clip(RoundedCornerShape(dpSize(12f)))) {
+                                    BillClothThumbnail(product, imageLoader, Modifier.fillMaxSize())
+                                }
+                            }
+                        }
+                    } else {
+                        Column(
+                            modifier = Modifier.width(thumbSize),
+                            horizontalAlignment = Alignment.CenterHorizontally
+                        ) {
+                            Box(Modifier.size(thumbSize).clip(RoundedCornerShape(dpSize(12f)))) {
+                                BillClothThumbnail(product, imageLoader, Modifier.fillMaxSize())
+                            }
                         }
                     }
 
@@ -605,12 +634,28 @@ internal fun CatalogProductRow(
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.spacedBy(dpSize(4f))
                     ) {
-                        if (onAddVariant != null) {
+                        if (showLeftCheckbox && onAddVariant != null) {
+                            Button(
+                                onClick = onAddVariant,
+                                modifier = Modifier.fillMaxWidth().height(actionHeight),
+                                shape = CircleShape,
+                                contentPadding = PaddingValues(horizontal = dpSize(2f), vertical = 0.dp),
+                                colors = androidx.compose.material3.ButtonDefaults.buttonColors(
+                                    containerColor = Color(0xFF173B60),
+                                    contentColor = Color.White
+                                )
+                            ) {
+                                Icon(if (variantSelected) Icons.Rounded.Check else Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(dpSize(12f)))
+                                Spacer(Modifier.width(dpSize(1f)))
+                                Text(tr("Variant", "वेरिएंट"), fontSize = actionFontSize, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                            }
+                        } else if (onAddVariant != null) {
+                            data class ActionItem(val label: String, val checked: Boolean, val onClick: () -> Unit, val activeColor: Color)
                             listOf(
-                                Triple(actionLabel, stockSelected, onAddStock),
-                                Triple(tr("Variant", "वेरिएंट"), variantSelected, onAddVariant)
-                            ).forEach { (label, checked, onClick) ->
-                                val color = if (checked) Color(0xFF217A45) else Ink
+                                ActionItem(actionLabel, stockSelected, onAddStock, Color(0xFF217A45)),
+                                ActionItem(tr("Variant", "वेरिएंट"), variantSelected, onAddVariant, Color(0xFF1565C0))
+                            ).forEach { (label, checked, onClick, activeColor) ->
+                                val color = if (checked) activeColor else Ink
                                 OutlinedButton(
                                     onClick = onClick,
                                     modifier = Modifier.fillMaxWidth().height(actionHeight),
@@ -618,7 +663,7 @@ internal fun CatalogProductRow(
                                     contentPadding = PaddingValues(horizontal = dpSize(3f), vertical = 0.dp),
                                     border = BorderStroke(dpSize(1f), color),
                                     colors = androidx.compose.material3.ButtonDefaults.outlinedButtonColors(
-                                        containerColor = if (checked) Color(0xFFE1F2E5) else Color.Transparent,
+                                        containerColor = if (checked) (if (activeColor == Color(0xFF1565C0)) Color(0xFFE3F2FD) else Color(0xFFE1F2E5)) else Color.Transparent,
                                         contentColor = color
                                     )
                                 ) {
