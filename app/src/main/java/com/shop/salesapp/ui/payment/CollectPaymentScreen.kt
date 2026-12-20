@@ -1,6 +1,8 @@
 package com.shop.salesapp.ui.payment
 
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -52,6 +54,7 @@ import kotlinx.coroutines.launch
 fun CollectPaymentScreen(
     padding: PaddingValues,
     customers: List<ShopCustomer>,
+    bills: List<com.shop.salesapp.data.remote.ShopInvoice>,
     searchQuery: String,
     contactName: String,
     contactPhone: String,
@@ -135,12 +138,15 @@ fun CollectPaymentScreen(
                 }
             }
         } else {
-            Column(Modifier.weight(1f).fillMaxWidth().padding(top = 16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+            val dueBills = bills.filter { !it.isVoided && it.due > 0 && CustomerCache.normalizePhone(it.phone) == CustomerCache.normalizePhone(customer?.phone.orEmpty()) }.sortedBy { it.date }
+            val totalDue = dueBills.sumOf { it.due }
+            Column(Modifier.weight(1f).fillMaxWidth().padding(top = 16.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(14.dp)) {
                 Surface(shape = RoundedCornerShape(16.dp), color = Color.White, shadowElevation = 1.dp) {
                     Row(Modifier.fillMaxWidth().padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                             Text(customer?.name.orEmpty(), color = Ink, fontSize = 20.sp, fontWeight = FontWeight.Bold)
                             Text(customer?.phone.orEmpty(), color = Muted, fontSize = 15.sp)
+                            Text(tr("Due ₹$totalDue · ${dueBills.size} open bills", "बकाया ₹$totalDue · ${dueBills.size} बिल"), color = Color(0xFF0B6B63), fontWeight = FontWeight.SemiBold)
                         }
                         TextButton(onClick = { customer = null }) { Text(tr("Change", "बदलें")) }
                     }
@@ -154,6 +160,29 @@ fun CollectPaymentScreen(
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                     shape = RoundedCornerShape(14.dp)
                 )
+                if (totalDue > 0) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(onClick = { amount = totalDue.toString() }, modifier = Modifier.weight(1f)) { Text("Full due ₹$totalDue") }
+                        OutlinedButton(onClick = { amount = (totalDue / 2).toString() }, modifier = Modifier.weight(1f), enabled = totalDue >= 2) { Text("Half ₹${totalDue / 2}") }
+                    }
+                    val received = amount.toIntOrNull() ?: 0
+                    if (received > 0) {
+                        Text(tr("Estimated allocation, oldest first", "अनुमानित भुगतान"), color = Ink, fontWeight = FontWeight.SemiBold)
+                        var remaining = received
+                        dueBills.forEach { bill ->
+                            val allocation = minOf(bill.due, remaining)
+                            remaining -= allocation
+                            if (allocation > 0) Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                Column(Modifier.weight(1f)) {
+                                    Text(bill.number, fontWeight = FontWeight.SemiBold, color = Ink)
+                                    Text(if (bill.due == allocation) tr("Cleared", "पूरा") else "₹${bill.due - allocation} left", color = Muted, fontSize = 12.sp)
+                                }
+                                Text("₹$allocation", color = Color(0xFF0B6B63), fontWeight = FontWeight.SemiBold)
+                            }
+                        }
+                        if (remaining > 0) Text("Wallet advance ₹$remaining", color = Muted, fontSize = 13.sp)
+                    }
+                }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     listOf("Cash", "UPI", "Card").forEach { option ->
                         if (method == option) Button(onClick = { method = option }, modifier = Modifier.weight(1f).height(50.dp), contentPadding = PaddingValues(4.dp)) {
@@ -163,6 +192,7 @@ fun CollectPaymentScreen(
                         }
                     }
                 }
+                Text(tr("Credited to", "जमा खाता") + " · " + if (method == "Cash") tr("Cash", "नकद") else tr("Bank", "बैंक"), color = Color(0xFF0B6B63), fontWeight = FontWeight.SemiBold)
                 OutlinedTextField(
                     value = note,
                     onValueChange = { note = it },
@@ -187,7 +217,7 @@ fun CollectPaymentScreen(
                 modifier = Modifier.fillMaxWidth().padding(top = 10.dp, bottom = 12.dp).height(58.dp),
                 shape = RoundedCornerShape(16.dp)
             ) {
-                Text(tr("Save payment", "भुगतान सहेजें"), fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                Text(tr("Collect ₹${amount.toIntOrNull() ?: 0}", "जमा ₹${amount.toIntOrNull() ?: 0}"), fontSize = 18.sp, fontWeight = FontWeight.Bold)
             }
         }
     }

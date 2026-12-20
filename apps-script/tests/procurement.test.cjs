@@ -8,12 +8,13 @@ function fixture() {
   const ctx = vm.createContext({ Utilities: { formatDate: () => '2026-12-19 10:00:00' } });
   vm.runInContext(fs.readFileSync(path.join(__dirname, '..', 'Code.gs'), 'utf8'), ctx);
   const tables = {};
-  ['Suppliers','Purchase Orders','Purchase Items','Supplier Payments','Inventory','Inventory Batches','Price History','Sales Items'].forEach(title => tables[title] = { title, rows: [] });
+  ['Suppliers','Purchase Orders','Purchase Items','Supplier Payments','Inventory','Inventory Batches','Price History','Sales Items','Finance Entries','Sales Returns','Payments'].forEach(title => tables[title] = { title, rows: [] });
   tables.Inventory.rows.push({ _rowNumber: 2, SKU: 'A', 'Product Name': 'Ruby', 'Size / Variant': '', Category: 'Blankets',
     'Current Stock': 10, 'Unit Cost': 100, 'Selling Price': 150, Unit: 'PIECE', 'Pricing Unit': 'PIECE' });
   tables['Inventory Batches'].rows.push({ _rowNumber: 2, 'Batch ID': 'old', SKU: 'A', Date: '2026-12-18', Quantity: 10,
     'Remaining Quantity': 10, Unit: 'PIECE', 'Pricing Unit': 'PIECE', 'Unit Cost': 100, Reference: 'Opening' });
   ctx.ensureProcurementSchema_ = () => {};
+  ctx.readPaymentsTable_ = () => tables.Payments;
   ctx.getTables_ = () => tables;
   ctx.getTable_ = (_, title) => tables[title];
   ctx.newId_ = (() => { let n = 0; return prefix => prefix + '-' + (++n); })();
@@ -155,4 +156,87 @@ test('new procurement SKU retains the shared cloth form photo and fractional set
   invalid.ctx.saveProductImage_ = () => { throw new Error('must not upload before validation'); };
   Object.assign(invalid.payload.items[1], { imageBase64: 'test-image', quantity: 1.5, fractionalQuantity: false });
   assert.throws(() => invalid.ctx.createProcurement_({}, invalid.payload, 'admin'), /whole stock pieces/);
+});
+
+test('supplier invoice date and optional attachment are stored on the purchase', () => {
+  const f = fixture();
+  f.payload.supplierInvoiceDate = '2026-12-18';
+  f.payload.invoiceImageBase64 = 'test-invoice-image';
+  f.ctx.saveSupplierInvoiceImage_ = (data, number) => {
+    assert.equal(data, 'test-invoice-image');
+    assert.ok(number.startsWith('PO-'));
+    return 'supplier-invoice-photo';
+  };
+  f.ctx.createProcurement_({}, f.payload, 'admin');
+  const order = f.transaction().rows.find(row => row.title === 'Purchase Orders').record;
+  assert.equal(order['Supplier Invoice Date'], '2026-12-18');
+  assert.equal(order['Supplier Invoice Image ID'], 'supplier-invoice-photo');
+  const invalid = fixture();
+  invalid.payload.supplierInvoiceDate = '2026-02-30';
+  assert.throws(() => invalid.ctx.createProcurement_({}, invalid.payload, 'admin'), /valid supplier invoice date/);
+  assert.equal(invalid.transaction(), undefined);
+});
+
+test('procurement posts expense and actual cash flows atomically with outstanding amount', () => {
+  const f = fixture();
+  f.payload.transportationCost = 100;
+  f.payload.transportationPaidSeparately = true;
+  f.payload.transportationPaymentMethod = 'UPI';
+  Object.assign(f.payload.items[0], { originalSellingPrice: 150, sellingPrice: 150 });
+  const result = f.ctx.createProcurement_({}, f.payload, 'admin');
+  const expense = f.transaction().rows.find(row => row.title === 'Finance Entries').record;
+  assert.equal(expense.Type, 'EXPENSE');
+  assert.equal(expense.Category, 'Procurement');
+  assert.equal(expense.Amount, 2200);
+  assert.equal(expense['Paid Amount'], 1100);
+  assert.equal(expense['Due Amount'], 1100);
+  assert.equal(expense['Cash Amount'], 1000);
+  assert.equal(expense['Bank Amount'], 100);
+  assert.equal(expense.Reference, result.number);
+});
+
+test('deposits and expenses balance by account and retry does not duplicate', () => {
+  const f = fixture();
+  const table = f.tables['Finance Entries'];
+  const deposit = { requestId: 'dep-1', type: 'DEPOSIT', category: 'Capital investment', amount: 20000, method: 'Cash' };
+  const result = f.ctx.createFinanceEntry_({}, deposit, 'admin');
+  const record = f.transaction().rows[0].record;
+  table.rows.push(record);
+  assert.equal(f.ctx.createFinanceEntry_({}, deposit, 'admin').id, result.id);
+  const expense = { requestId: 'exp-1', type: 'EXPENSE', category: 'Staff', amount: 500, method: 'Cash', description: 'Salary' };
+  f.ctx.createFinanceEntry_({}, expense, 'admin');
+  table.rows.push(f.transaction().rows[0].record);
+  const overview = f.ctx.financeOverview_({});
+  assert.equal(overview.totals.deposits, 20000);
+  assert.equal(overview.totals.expenses, 500);
+  assert.equal(overview.totals.paidExpenses, 500);
+  assert.equal(overview.totals.cash, 19500);
+  assert.equal(overview.totals.balance, 19500);
+});
+
+test('finance transfer preserves net funds, records collection and refund, and supports deferred expenses', () => {
+  const f = fixture();
+  const table = f.tables['Finance Entries'];
+  f.tables.Payments.rows.push({ 'Payment ID': 'pay-1', Date: '2026-12-19', Amount: 1000, 'Payment Method': 'Cash', Status: 'ACTIVE' },
+    { 'Payment ID': 'wallet', Amount: 500, 'Payment Method': 'Wallet', Status: 'ACTIVE' });
+  f.tables['Sales Returns'].rows.push({ 'Return ID': 'ret-1', Date: '2026-12-19', 'Return Amount': 100, 'Refund Method': 'Cash', Settlement: 'REFUND' });
+  f.ctx.createFinanceEntry_({}, { type: 'TRANSFER', category: 'Transfer', amount: 300, method: 'Cash to bank', requestId: 'tr-1' }, 'admin');
+  table.rows.push(f.transaction().rows[0].record);
+  f.ctx.createFinanceEntry_({}, { type: 'EXPENSE', category: 'Staff', amount: 120, method: '', paidNow: false, requestId: 'exp-2' }, 'admin');
+  const expense = f.transaction().rows[0].record;
+  expense._rowNumber = 3;
+  table.rows.push(expense);
+  const totals = f.ctx.financeOverview_({}).totals;
+  assert.equal(totals.balance, 900);
+  assert.equal(totals.cash, 600);
+  assert.equal(totals.bank, 300);
+  assert.equal(totals.due, 120);
+  assert.throws(() => f.ctx.createFinanceEntry_({}, { type: 'TRANSFER', category: 'Transfer', amount: 999, method: 'Cash to bank', requestId: 'tr-2' }, 'admin'), /Insufficient/);
+  f.ctx.createFinanceEntry_({}, { type: 'EXPENSE_PAYMENT', category: 'Expense payment', amount: 100, method: 'Cash', reference: expense['Entry ID'], requestId: 'settle-1' }, 'admin');
+  assert.equal(f.transaction().cells[0].value, 20);
+  expense['Due Amount'] = 20;
+  table.rows.push(f.transaction().rows[0].record);
+  const settled = f.ctx.financeOverview_({}).totals;
+  assert.equal(settled.balance, 800);
+  assert.equal(settled.due, 20);
 });

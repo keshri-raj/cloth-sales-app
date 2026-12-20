@@ -2,7 +2,7 @@ package com.shop.salesapp.ui.shell
 
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ReceiptLong
-import androidx.compose.material.icons.rounded.AccountBalanceWallet
+import androidx.compose.material.icons.rounded.AccountBalance
 import androidx.compose.material.icons.rounded.Contacts
 import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.Inventory2
@@ -27,9 +27,10 @@ internal fun SalesAppNavigationBar(
     selectedTab: Int,
     isHindi: Boolean,
     pendingPaymentSyncCount: Int,
+    isAdministrator: Boolean,
     onSelect: (Screen, Int) -> Unit
 ) {
-    if (screen !in setOf(Screen.Home, Screen.BillCenter, Screen.Customer, Screen.ProductCenter)) return
+    if (screen !in setOf(Screen.Home, Screen.BillCenter, Screen.Customer, Screen.ProductCenter, Screen.Finance)) return
 
     NavigationBar(containerColor = Color.White) {
         val navColors = NavigationBarItemDefaults.colors(
@@ -69,16 +70,16 @@ internal fun SalesAppNavigationBar(
             colors = navColors
         )
         NavigationBarItem(
-            selected = selectedTab == 3,
-            onClick = { onSelect(Screen.Payments, 3) },
+            selected = screen == Screen.Finance || screen == Screen.Payments,
+            onClick = { onSelect(if (isAdministrator) Screen.Finance else Screen.Payments, 3) },
             icon = {
                 BadgedBox(badge = {
                     if (pendingPaymentSyncCount > 0) {
                         Badge { Text(if (pendingPaymentSyncCount > 9) "9+" else pendingPaymentSyncCount.toString()) }
                     }
-                }) { Icon(Icons.Rounded.AccountBalanceWallet, contentDescription = null) }
+                }) { Icon(Icons.Rounded.AccountBalance, contentDescription = null) }
             },
-            label = { Text(if (isHindi) "खाता" else "Khata", fontSize = 13.sp) },
+            label = { Text(if (isHindi) "वित्त" else "Finance", fontSize = 13.sp) },
             colors = navColors
         )
     }

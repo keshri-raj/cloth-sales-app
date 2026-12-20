@@ -36,6 +36,8 @@ import com.shop.salesapp.ui.shell.SalesAppNavigationBar
 import com.shop.salesapp.ui.shell.SalesAppQrDialogs
 import com.shop.salesapp.ui.shell.SalesAppSavingDialog
 import com.shop.salesapp.data.local.SupplierStore
+import com.shop.salesapp.data.local.FinanceStore
+import com.shop.salesapp.ui.finance.FinanceScreen
 import com.shop.salesapp.data.local.CustomerStore
 import com.shop.salesapp.data.local.BillStore
 import com.shop.salesapp.data.local.PendingCustomer
@@ -722,7 +724,7 @@ internal fun SalesApp(operationScope: CoroutineScope) {
                 Screen.BillCenter, Screen.Bill, Screen.Bills -> 0
                 Screen.Customer, Screen.CustomerDetail, Screen.AddCustomer -> 1
                 Screen.ProductCenter, Screen.Procurement, Screen.Search, Screen.Catalog, Screen.ProductDetail, Screen.AddProduct, Screen.PlaceOrder, Screen.OrderRequests, Screen.OrderRequestDetail -> 2
-                Screen.Payments, Screen.CollectPayment -> 3
+                Screen.Payments, Screen.CollectPayment, Screen.Finance -> 3
                 else -> -1
             }
         }
@@ -737,7 +739,7 @@ internal fun SalesApp(operationScope: CoroutineScope) {
             Screen.BillCenter, Screen.Bill, Screen.Bills -> 0
             Screen.Customer, Screen.CustomerDetail, Screen.AddCustomer -> 1
             Screen.ProductCenter, Screen.Procurement, Screen.Search, Screen.Catalog, Screen.ProductDetail, Screen.AddProduct, Screen.PlaceOrder, Screen.OrderRequests, Screen.OrderRequestDetail -> 2
-            Screen.Payments, Screen.CollectPayment -> 3
+            Screen.Payments, Screen.CollectPayment, Screen.Finance -> 3
             else -> -1
         }
     }
@@ -1589,7 +1591,7 @@ internal fun SalesApp(operationScope: CoroutineScope) {
     }
 
     LaunchedEffect(screen, idToken, api.isConfigured) {
-        if (screen !in setOf(Screen.Bills, Screen.Payments) || idToken == null || !api.isConfigured) return@LaunchedEffect
+        if (screen !in setOf(Screen.Bills, Screen.Payments, Screen.Finance, Screen.CollectPayment) || idToken == null || !api.isConfigured) return@LaunchedEffect
         val token = idToken ?: return@LaunchedEffect
         while (true) {
             if (!billsLoading) {
@@ -1857,6 +1859,7 @@ internal fun SalesApp(operationScope: CoroutineScope) {
                     selectedTab = selectedTab,
                     isHindi = isHindi,
                     pendingPaymentSyncCount = pendingPaymentSyncCount,
+                    isAdministrator = isAdministrator,
                     onSelect = { destination, tab ->
                         persistCurrentDraft()
                         backStack.clear()
@@ -1891,6 +1894,30 @@ internal fun SalesApp(operationScope: CoroutineScope) {
                         navigateTo(Screen.AddProduct)
                     },
                 )
+                Screen.Finance -> FinanceScreen(
+                    padding = insets,
+                    onKhata = { navigateTo(Screen.Payments) },
+                    onCollect = {
+                        collectCustomerSearch = ""
+                        collectContactName = ""
+                        collectContactPhone = ""
+                        navigateTo(Screen.CollectPayment)
+                    },
+                    onPurchase = { navigateTo(Screen.Procurement) },
+                    customerDue = bills.filter { !it.isVoided && it.due > 0 }.sumOf { it.due },
+                    customerCount = bills.filter { !it.isVoided && it.due > 0 }.map { CustomerCache.normalizePhone(it.phone) }.distinct().size,
+                    customerDuesLoading = billsLoading,
+                    loadCache = { FinanceStore.load(context) },
+                    loadEntries = {
+                        val token = idToken ?: error("Sign in to view Finance.")
+                        withContext(Dispatchers.IO) { api.financeEntries(token) }.also { FinanceStore.save(context, it) }
+                    },
+                    saveEntry = { entry ->
+                        val token = idToken ?: error("Sign in to save a finance entry.")
+                        withContext(Dispatchers.IO) { api.createFinanceEntry(token, entry) }
+                    },
+                    onBack = { navigateBack() }
+                )
                 Screen.BillCenter -> BillCenterScreen(
                     padding = insets,
                     onCreateBillOrOrder = {
@@ -1918,6 +1945,10 @@ internal fun SalesApp(operationScope: CoroutineScope) {
                     products = products.toList(),
                     initialOverview = procurementCache,
                     localSuppliers = localSuppliers,
+                    loadInvoicePhoto = { number ->
+                        val token = idToken ?: error("Sign in to view the supplier invoice.")
+                        withContext(Dispatchers.IO) { api.procurementInvoicePhoto(token, number) }
+                    },
                     onTakeProductPhoto = { callback ->
                         procurementPhotoCallback = callback
                         productPhotoActions.setTargetSku(null)
@@ -2695,6 +2726,7 @@ internal fun SalesApp(operationScope: CoroutineScope) {
                             ?: ShopCustomer("", payment.customerName, payment.customerPhone, "")
                         syncPayment(customer, payment)
                     },
+                    onNewUdhar = { restoreBillDraft(); orderMode = false; navigateTo(Screen.Bill) },
                     onStartCollect = {
                         collectCustomerSearch = ""
                         collectContactName = ""
@@ -2704,6 +2736,7 @@ internal fun SalesApp(operationScope: CoroutineScope) {
                 )
                 Screen.CollectPayment -> CollectPaymentScreen(
                     padding = insets,
+                    bills = bills,
                     customers = cachedCustomers,
                     searchQuery = collectCustomerSearch,
                     contactName = collectContactName,

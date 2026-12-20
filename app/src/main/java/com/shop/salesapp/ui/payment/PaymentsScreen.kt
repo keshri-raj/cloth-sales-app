@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
@@ -27,10 +28,11 @@ import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.OutlinedTextField
@@ -83,11 +85,13 @@ fun PaymentsScreen(
     onPickPhoneContact: () -> Unit,
     onCustomer: (ShopCustomer) -> Unit,
     onRetryPayment: (PaymentReceipt) -> Unit,
-    onStartCollect: () -> Unit
+    onStartCollect: () -> Unit,
+    onNewUdhar: () -> Unit
 ) {
     var showVoidedPayments by remember { mutableStateOf(false) }
     var showCustomerPicker by remember { mutableStateOf(false) }
     var savedCustomerQuery by remember { mutableStateOf("") }
+    var sortOldest by remember { mutableStateOf(false) }
     val openBills = bills.filter { !it.isVoided && it.due > 0 }
     val grouped = openBills.groupBy { CustomerCache.normalizePhone(it.phone) }
         .mapNotNull { (_, customerBills) ->
@@ -100,8 +104,12 @@ fun PaymentsScreen(
             query.isBlank() || customer.name.contains(query.trim(), ignoreCase = true) ||
                 CustomerCache.normalizePhone(customer.phone).contains(CustomerCache.normalizePhone(query))
         }
-        .sortedByDescending { it.second }
+        .let { accounts -> if (sortOldest) accounts.sortedBy { account ->
+            openBills.filter { CustomerCache.normalizePhone(it.phone) == CustomerCache.normalizePhone(account.first.phone) }.minOfOrNull { it.date }.orEmpty()
+        } else accounts.sortedByDescending { it.second } }
     val totalDue = openBills.sumOf { it.due }
+    val currentMonth = java.time.LocalDate.now(java.time.ZoneId.of("Asia/Kolkata")).toString().take(7)
+    val monthReceipts = paymentsMade.filter { !it.isVoided && it.date.startsWith(currentMonth) && it.method in listOf("Cash", "UPI", "Card") }
     val accountCount = openBills.map { CustomerCache.normalizePhone(it.phone) }.distinct().size
     val voidedPaymentCount = paymentsMade.count { it.isVoided }
     val visiblePayments = paymentsMade.filter { payment ->
@@ -151,7 +159,7 @@ fun PaymentsScreen(
                     contentAlignment = Alignment.Center
                 ) {
                     Text(
-                        tr("Udhar · $accountCount", "उधार · $accountCount"),
+                        tr("Udhar", "उधार"),
                         color = if (duesSelected) Color.White else Ink,
                         fontSize = 14.sp, fontWeight = FontWeight.SemiBold
                     )
@@ -164,7 +172,7 @@ fun PaymentsScreen(
                     contentAlignment = Alignment.Center
                 ) {
                     Text(
-                        tr("Receipts · ${paymentsMade.count { !it.isVoided }}", "जमा · ${paymentsMade.count { !it.isVoided }}"),
+                        tr("Receipts", "जमा"),
                         color = if (historySelected) Color.White else Ink,
                         fontSize = 14.sp, fontWeight = FontWeight.SemiBold
                     )
@@ -203,12 +211,18 @@ fun PaymentsScreen(
                     Surface(shape = RoundedCornerShape(16.dp), color = SoftBlue, modifier = Modifier.fillMaxWidth()) {
                         Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
                             Column(Modifier.weight(1f)) {
-                                Text(tr("Customer outstanding", "ग्राहक बकाया"), color = Muted, fontSize = 14.sp)
-                                Text("₹$totalDue", color = if (totalDue > 0) Color(0xFFC62828) else Teal, fontSize = 25.sp, fontWeight = FontWeight.Bold)
+                                Text(tr("You’ll get", "लेना है"), color = Muted, fontSize = 14.sp)
+                                Text("₹$totalDue", color = Color(0xFF0B6B63), fontSize = 25.sp, fontWeight = FontWeight.Bold)
                             }
                             Text(tr("$accountCount customers", "$accountCount ग्राहक"), color = Ink, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
                         }
 
+                    }
+                }
+                item {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FilterChip(selected = !sortOldest, onClick = { sortOldest = false }, label = { Text(tr("Highest due", "अधिक बकाया")) })
+                        FilterChip(selected = sortOldest, onClick = { sortOldest = true }, label = { Text(tr("Oldest", "सबसे पुराना")) })
                     }
                 }
                 if (grouped.isEmpty()) item {
@@ -233,7 +247,7 @@ fun PaymentsScreen(
                                 Text(tr("$count bills to settle", "$count बकाया बिल"), color = Muted, fontSize = 13.sp)
                             }
                             Column(horizontalAlignment = Alignment.End) {
-                                Text("₹$due", color = Color(0xFFC62828), fontSize = 21.sp, fontWeight = FontWeight.Bold)
+                                Text("₹$due", color = Color(0xFF0B6B63), fontSize = 21.sp, fontWeight = FontWeight.Bold)
                                 Text(tr("Open", "खोलें"), color = Teal, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
                             }
                         }
@@ -255,10 +269,14 @@ fun PaymentsScreen(
                     Surface(shape = RoundedCornerShape(16.dp), color = Color(0xFFE8F5F3), modifier = Modifier.fillMaxWidth()) {
                         Row(Modifier.padding(15.dp), verticalAlignment = Alignment.CenterVertically) {
                             Column(Modifier.weight(1f)) {
-                                Text(tr("Receipts recorded", "दर्ज रसीदें"), color = Muted, fontSize = 14.sp)
-                                Text("${paymentsMade.count { !it.isVoided }}", color = Teal, fontSize = 24.sp, fontWeight = FontWeight.Bold)
+                                Text(tr("Collected this month", "इस महीने जमा"), color = Muted, fontSize = 14.sp)
+                                Text("₹${monthReceipts.sumOf { it.amount }}", color = Color(0xFF0B6B63), fontSize = 24.sp, fontWeight = FontWeight.Bold)
                             }
-                            Text(tr("₹${paymentsMade.filterNot { it.isVoided }.sumOf { it.amount }} received", "₹${paymentsMade.filterNot { it.isVoided }.sumOf { it.amount }} जमा"), color = Ink, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                            Column(horizontalAlignment = Alignment.End) {
+                                Text("${monthReceipts.size} receipts", color = Ink, fontSize = 13.sp)
+                                Text("Cash ₹${monthReceipts.filter { it.method == "Cash" }.sumOf { it.amount }}", color = Muted, fontSize = 12.sp)
+                                Text("Bank ₹${monthReceipts.filter { it.method != "Cash" }.sumOf { it.amount }}", color = Muted, fontSize = 12.sp)
+                            }
                         }
                     }
                 }
@@ -317,26 +335,15 @@ fun PaymentsScreen(
                 }
             }
             }
-            Row(
-                modifier = Modifier.align(Alignment.BottomEnd).padding(end = 4.dp, bottom = 10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                Surface(shape = RoundedCornerShape(50), color = Color.White, shadowElevation = 4.dp) {
-                    Text(
-                        tr("Collect", "जमा करें"),
-                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 11.dp),
-                        color = Ink, fontSize = 16.sp, fontWeight = FontWeight.Bold
-                    )
+            Row(Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(bottom = 10.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button(onClick = onStartCollect, modifier = Modifier.weight(1f).height(54.dp),
+                    colors = androidx.compose.material3.ButtonDefaults.buttonColors(containerColor = Color(0xFF0B6B63))) {
+                    Icon(Icons.Rounded.Add, contentDescription = null)
+                    Text(tr("Collect", "जमा करें"), fontWeight = FontWeight.Bold)
                 }
-                FloatingActionButton(
-                    onClick = onStartCollect,
-                    modifier = Modifier.size(72.dp),
-                    shape = CircleShape,
-                    containerColor = Teal,
-                    contentColor = Color.White
-                ) {
-                    Icon(Icons.Rounded.Add, contentDescription = tr("Collect payment", "जमा करें"), modifier = Modifier.size(42.dp))
+                if (listTab == "DUE") androidx.compose.material3.OutlinedButton(onClick = onNewUdhar, modifier = Modifier.weight(1f).height(54.dp)) {
+                    Text(tr("New udhar", "नया उधार"), fontWeight = FontWeight.Bold)
                 }
             }
         }

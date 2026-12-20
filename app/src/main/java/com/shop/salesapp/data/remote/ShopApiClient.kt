@@ -329,6 +329,24 @@ class ShopApiClient(baseUrl: String) {
             .put("requestId", returnRequest.requestId))
     }
 
+    fun financeEntries(idToken: String): List<FinanceEntry> {
+        val rows = request("financeOverview", idToken, JSONObject()).optJSONArray("entries") ?: JSONArray()
+        return (0 until rows.length()).mapNotNull { index ->
+            rows.optJSONObject(index)?.let {
+                FinanceEntry(it.getString("id"), it.optString("date"), it.getString("type"), it.optString("category"),
+                    it.optDouble("amount", 0.0), it.optDouble("paid", 0.0), it.optDouble("due", 0.0), it.optString("method"),
+                    it.optString("description"), it.optString("reference"),
+                    it.optDouble("cash", 0.0), it.optDouble("bank", 0.0), it.optDouble("unallocated", 0.0))
+            }
+        }
+    }
+
+    fun createFinanceEntry(idToken: String, entry: FinanceEntryRequest): String = request(
+        "createFinanceEntry", idToken, JSONObject().put("requestId", entry.requestId).put("type", entry.type)
+            .put("category", entry.category).put("amount", entry.amount).put("method", entry.method)
+            .put("description", entry.description).put("paidNow", entry.paidNow).put("reference", entry.reference)
+    ).getString("id")
+
     fun procurementOverview(idToken: String): ProcurementOverview {
         val result = request("procurementOverview", idToken, JSONObject())
         val suppliers = result.optJSONArray("suppliers") ?: JSONArray()
@@ -339,9 +357,14 @@ class ShopApiClient(baseUrl: String) {
             } },
             (0 until purchases.length()).mapNotNull { i -> purchases.optJSONObject(i)?.let {
                 PurchaseSummary(it.optString("number"), it.optString("date"), it.optString("supplier"),
-                    it.optDouble("total", 0.0), it.optDouble("paid", 0.0), it.optDouble("due", 0.0), it.optInt("items"))
+                    it.optDouble("total", 0.0), it.optDouble("paid", 0.0), it.optDouble("due", 0.0), it.optInt("items"), it.optString("supplierInvoiceDate"), it.optBoolean("hasInvoicePhoto"))
             } }
         )
+    }
+
+    fun procurementInvoicePhoto(idToken: String, purchaseNumber: String): ByteArray? {
+        val data = request("procurementInvoicePhoto", idToken, JSONObject().put("number", purchaseNumber)).optString("data")
+        return data.takeIf { it.isNotBlank() }?.let { Base64.decode(it, Base64.DEFAULT) }
     }
 
     fun createSupplier(idToken: String, supplier: Supplier): Supplier {
@@ -361,7 +384,9 @@ class ShopApiClient(baseUrl: String) {
             .put("requestId", purchase.requestId)
             .put("supplier", JSONObject().put("id", purchase.supplier.id).put("name", purchase.supplier.name).put("phone", purchase.supplier.phone))
             .put("items", items).put("invoiceReference", purchase.invoiceReference)
-            .put("paid", purchase.paid).put("method", purchase.method).put("transportationCost", purchase.transportationCost).put("transportationPaidSeparately", purchase.transportationPaidSeparately))
+            .put("paid", purchase.paid).put("method", purchase.method).put("transportationCost", purchase.transportationCost).put("transportationPaidSeparately", purchase.transportationPaidSeparately)
+            .put("supplierInvoiceDate", purchase.supplierInvoiceDate).put("invoiceImageBase64", purchase.invoiceImageBase64)
+            .put("transportationPaymentMethod", purchase.transportationPaymentMethod))
         return PurchaseResult(result.getString("number"), result.getDouble("total"), result.getDouble("due"))
     }
 

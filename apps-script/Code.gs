@@ -20,14 +20,15 @@ const APP = {
     'Sales Returns': ['Return ID', 'Date', 'Invoice #', 'Sales Item Row', 'Customer ID', 'Customer Name', 'Customer Phone', 'SKU', 'Product Name', 'Quantity Returned', 'Unit', 'Measure Quantity Returned', 'Pricing Unit', 'Unit Price', 'Return Amount', 'Settlement', 'Refund Method', 'Credit Issued', 'Reason', 'Processed By', 'Status', 'Client Request ID'],
     Payments: ['Payment ID', 'Date', 'Customer ID', 'Customer Phone', 'Invoice #', 'Amount', 'Payment Method', 'Received By', 'Notes', 'Receipt #', 'Client Request ID', 'Status'],
     Suppliers: ['Supplier ID', 'Name', 'Phone', 'Created By'],
-    'Purchase Orders': ['PO #', 'Date', 'Supplier', 'Items', 'PO Total', 'Payment Status', 'Supplier ID', 'Invoice Reference', 'Amount Paid', 'Amount Due', 'Client Request ID', 'Created By', 'Transportation Cost', 'Transportation Paid Separately'],
+    'Purchase Orders': ['PO #', 'Date', 'Supplier', 'Items', 'PO Total', 'Payment Status', 'Supplier ID', 'Invoice Reference', 'Amount Paid', 'Amount Due', 'Client Request ID', 'Created By', 'Transportation Cost', 'Transportation Paid Separately', 'Supplier Invoice Date', 'Supplier Invoice Image ID', 'Transportation Payment Method'],
     'Purchase Items': ['PO #', 'Date', 'SKU', 'Product Name', 'Category', 'Quantity', 'Unit Cost', 'Line Total', 'Unit', 'Pricing Unit', 'Measure Quantity', 'Batch ID', 'Transportation Cost', 'Landed Unit Cost', 'Rounded Cost Price'],
+    'Finance Entries': ['Entry ID', 'Date', 'Type', 'Category', 'Amount', 'Paid Amount', 'Due Amount', 'Cash Amount', 'Bank Amount', 'Unallocated Amount', 'Method', 'Description', 'Reference', 'Client Request ID', 'Created By'],
     'Supplier Payments': ['Payment ID', 'Date', 'Supplier ID', 'PO #', 'Amount', 'Method', 'Recorded By'],
     'Price History': ['Change ID', 'Date', 'SKU', 'Old Cost', 'New Cost', 'Old Selling Price', 'New Selling Price', 'Changed By'],
     'Inventory Batches': ['Batch ID', 'Date', 'SKU', 'Quantity', 'Remaining Quantity', 'Unit', 'Pricing Unit', 'Unit Cost', 'Reference'],
     'Stock Adjustments': ['Adjustment ID', 'Date', 'SKU', 'Quantity Added', 'Reason', 'Adjusted By'],
   },
-  primaryKey: { Suppliers: 'Supplier ID', 'Purchase Orders': 'PO #', 'Purchase Items': 'PO #', 'Supplier Payments': 'Payment ID', 'Price History': 'Change ID', 'Inventory Batches': 'Batch ID', Inventory: 'SKU', Customers: 'Customer ID', 'Sales Invoices': 'Invoice #', 'Sales Items': 'Invoice #', 'Sales Returns': 'Return ID', Payments: 'Payment ID', 'Stock Adjustments': 'Adjustment ID' },
+  primaryKey: { 'Finance Entries': 'Entry ID', Suppliers: 'Supplier ID', 'Purchase Orders': 'PO #', 'Purchase Items': 'PO #', 'Supplier Payments': 'Payment ID', 'Price History': 'Change ID', 'Inventory Batches': 'Batch ID', Inventory: 'SKU', Customers: 'Customer ID', 'Sales Invoices': 'Invoice #', 'Sales Items': 'Invoice #', 'Sales Returns': 'Return ID', Payments: 'Payment ID', 'Stock Adjustments': 'Adjustment ID' },
 };
 
 function doGet(event) {
@@ -95,9 +96,21 @@ function dispatchApi_(request) {
         requireAdmin_(user);
         result = withWriteLock_(function () { return updateProduct_(config, payload, user.email); });
         break;
+      case 'financeOverview':
+        requireAdmin_(user);
+        result = withWriteLock_(function() { return financeOverview_(config); });
+        break;
+      case 'createFinanceEntry':
+        requireAdmin_(user);
+        result = withWriteLock_(function() { return createFinanceEntry_(config, payload, user.email); });
+        break;
       case 'procurementOverview':
         requireAdmin_(user);
         result = withWriteLock_(function() { return procurementOverview_(config); });
+        break;
+      case 'procurementInvoicePhoto':
+        requireAdmin_(user);
+        result = procurementInvoicePhoto_(config, String(payload.number || '').trim());
         break;
       case 'createSupplier':
         requireAdmin_(user);
@@ -824,6 +837,112 @@ function ensureProcurementSchema_(config) {
   });
 }
 
+function financeAccountAmounts_(amount, method) {
+  const normalized = String(method || '').trim().toLowerCase();
+  return {
+    cash: normalized === 'cash' ? amount : 0,
+    bank: ['bank', 'bank transfer', 'upi', 'card'].includes(normalized) ? amount : 0,
+    unallocated: ['cash', 'bank', 'bank transfer', 'upi', 'card'].includes(normalized) ? 0 : amount
+  };
+}
+
+function financeRecord_(type, category, amount, paid, method, description, reference, requestId, userEmail, date, allocation) {
+  const accounts = allocation || financeAccountAmounts_(paid, method);
+  return {
+    'Entry ID': newId_('FIN'), Date: date, Type: type, Category: category,
+    Amount: amount, 'Paid Amount': paid, 'Due Amount': batchCost_(amount - paid),
+    'Cash Amount': batchCost_(accounts.cash), 'Bank Amount': batchCost_(accounts.bank),
+    'Unallocated Amount': batchCost_(accounts.unallocated), Method: method,
+    Description: description, Reference: reference, 'Client Request ID': requestId, 'Created By': userEmail
+  };
+}
+
+function financeOverview_(config) {
+  const table = getTable_(config, 'Finance Entries');
+  const totals = { deposits: 0, expenses: 0, paidExpenses: 0, due: 0, cash: 0, bank: 0, unallocated: 0 };
+  const sourceRows = table.rows.slice();
+  const paymentTable = readPaymentsTable_(config);
+  if (paymentTable) paymentTable.rows.forEach(function(row) {
+    const amount = Number(row.Amount || 0), method = String(row['Payment Method'] || '');
+    if (isVoidedPayment_(row) || amount <= 0 || !['Cash', 'UPI', 'Card'].includes(method)) return;
+    const accounts = financeAccountAmounts_(amount, method);
+    sourceRows.push({ 'Entry ID': 'RECEIPT-' + row['Payment ID'], Date: row.Date, Type: 'RECEIPT', Category: 'Customer payment',
+      Amount: amount, 'Paid Amount': amount, 'Cash Amount': accounts.cash, 'Bank Amount': accounts.bank, Method: method, Reference: row['Invoice #'] || row['Receipt #'] });
+  });
+  getTable_(config, 'Sales Returns').rows.forEach(function(row) {
+    const amount = Number(row['Return Amount'] || 0), method = String(row['Refund Method'] || '');
+    if (String(row.Status || '').toUpperCase() === 'VOIDED' || String(row.Settlement || '').toUpperCase() !== 'REFUND' || amount <= 0 || !['Cash', 'UPI', 'Card'].includes(method)) return;
+    const accounts = financeAccountAmounts_(amount, method);
+    sourceRows.push({ 'Entry ID': 'REFUND-' + row['Return ID'], Date: row.Date, Type: 'REFUND', Category: 'Customer refund',
+      Amount: amount, 'Paid Amount': amount, 'Cash Amount': accounts.cash, 'Bank Amount': accounts.bank, Method: method, Reference: row['Invoice #'] });
+  });
+  const entries = sourceRows.map(function(row) {
+    const type = String(row.Type || '');
+    const amount = Number(row.Amount || 0), paid = Number(row['Paid Amount'] || 0), due = Number(row['Due Amount'] || 0);
+    const sign = ['EXPENSE', 'REFUND', 'EXPENSE_PAYMENT'].includes(type) ? -1 : 1;
+    if (type === 'DEPOSIT' || type === 'RECEIPT') totals.deposits += amount;
+    if (type === 'EXPENSE') {
+      totals.expenses += amount;
+      totals.paidExpenses += paid;
+      totals.due += due;
+    }
+    if (type === 'REFUND' || type === 'EXPENSE_PAYMENT') totals.paidExpenses += paid;
+    totals.cash += sign * Number(row['Cash Amount'] || 0);
+    totals.bank += sign * Number(row['Bank Amount'] || 0);
+    totals.unallocated += sign * Number(row['Unallocated Amount'] || 0);
+    return { id: String(row['Entry ID']), date: typeof row.Date === 'string' && /^\d{4}-\d{2}-\d{2}/.test(row.Date) ? row.Date : historyDate_(row.Date), type: type, category: String(row.Category),
+      amount: amount, paid: paid, due: due, method: String(row.Method || ''), description: String(row.Description || ''),
+      reference: String(row.Reference || ''), cash: Number(row['Cash Amount'] || 0),
+      bank: Number(row['Bank Amount'] || 0), unallocated: Number(row['Unallocated Amount'] || 0) };
+  }).reverse().sort(function(a,b) { return b.date.localeCompare(a.date); });
+  Object.keys(totals).forEach(function(key) { totals[key] = batchCost_(totals[key]); });
+  totals.balance = batchCost_(totals.deposits - totals.paidExpenses);
+  return { entries: entries, totals: totals };
+}
+
+function createFinanceEntry_(config, payload, userEmail) {
+  const type = String(payload.type || '');
+  const category = String(payload.category || '').trim();
+  const amount = Number(payload.amount);
+  const method = String(payload.method || '').trim();
+  const description = String(payload.description || '').trim().slice(0, 200);
+  const requestId = String(payload.requestId || '').trim();
+  const transfer = type === 'TRANSFER';
+  const settlement = type === 'EXPENSE_PAYMENT';
+  const paid = type === 'EXPENSE' && payload.paidNow === false ? 0 : amount;
+  const categories = type === 'DEPOSIT' ? ['Capital investment', 'Other deposit'] : transfer ? ['Transfer'] : settlement ? ['Expense payment'] :
+    ['Staff', 'Travel / petrol', 'Transportation', 'Rent', 'Utilities', 'Other'];
+  const validMethod = transfer ? ['Cash to bank', 'Bank to cash'].includes(method) :
+    paid === 0 ? method === '' : ['Cash', 'Bank transfer', 'UPI', 'Card'].includes(method);
+  if (!['DEPOSIT', 'EXPENSE', 'TRANSFER', 'EXPENSE_PAYMENT'].includes(type) || !categories.includes(category) ||
+      !Number.isFinite(amount) || amount <= 0 || amount > 100000000 ||
+      Math.abs(amount * 100 - Math.round(amount * 100)) > 0.000001 ||
+      !validMethod || !requestId || requestId.length > 120) {
+    throw apiError_('Enter a valid finance entry.', 400);
+  }
+  const table = getTable_(config, 'Finance Entries');
+  const duplicate = table.rows.find(function(row) { return String(row['Client Request ID']) === requestId; });
+  if (duplicate) return { id: String(duplicate['Entry ID']) };
+  const date = Utilities.formatDate(new Date(), APP.timeZone, 'yyyy-MM-dd HH:mm:ss');
+  let allocation;
+  if (transfer) {
+    const fromCash = method === 'Cash to bank';
+    const totals = financeOverview_(config).totals;
+    if (amount > (fromCash ? totals.cash : totals.bank)) throw apiError_('Insufficient recorded funds in the source account.', 409);
+    allocation = { cash: fromCash ? -amount : amount, bank: fromCash ? amount : -amount, unallocated: 0 };
+  } else if (paid === 0) allocation = { cash: 0, bank: 0, unallocated: 0 };
+  const reference = String(payload.reference || '');
+  const cells = [];
+  if (settlement) {
+    const expense = table.rows.find(function(row) { return String(row['Entry ID']) === reference && row.Type === 'EXPENSE' && row.Category !== 'Procurement'; });
+    if (!expense || amount > Number(expense['Due Amount'] || 0)) throw apiError_('The expense has insufficient outstanding balance.', 409);
+    cells.push({ table: table, rowNumber: expense._rowNumber, header: 'Due Amount', value: batchCost_(Number(expense['Due Amount']) - amount) });
+  }
+  const record = financeRecord_(type, category, amount, paid, method, description, reference, requestId, userEmail, date, allocation);
+  writeRecords_(config, [{ title: table.title, table: table, rowNumber: nextFreeRow_(table), record: record }], ['Finance Entries'], cells);
+  return { id: record['Entry ID'] };
+}
+
 function procurementOverview_(config) {
   ensureProcurementSchema_(config);
   const tables = getTables_(config, ['Suppliers', 'Purchase Orders']);
@@ -837,9 +956,32 @@ function procurementOverview_(config) {
     purchases: tables['Purchase Orders'].rows.map(function(row) {
       return { number: String(row['PO #']), date: historyDate_(row.Date), supplier: String(row.Supplier || ''),
         total: Number(row['PO Total'] || 0), paid: Number(row['Amount Paid'] || 0),
-        due: Number(row['Amount Due'] || 0), items: Number(row.Items || 0) };
+        due: Number(row['Amount Due'] || 0), items: Number(row.Items || 0),
+        supplierInvoiceDate: String(row['Supplier Invoice Date'] || ''), hasInvoicePhoto: !!String(row['Supplier Invoice Image ID'] || '').trim() };
     }).reverse()
   };
+}
+
+function procurementInvoicePhoto_(config, number) {
+  ensureProcurementSchema_(config);
+  const order = getTable_(config, 'Purchase Orders').rows.find(function(row) { return String(row['PO #']) === number; });
+  if (!order) throw apiError_('Purchase not found.', 404);
+  return productImage_({ imageId: String(order['Supplier Invoice Image ID'] || '') });
+}
+
+function saveSupplierInvoiceImage_(imageBase64, number) {
+  if (!imageBase64) return '';
+  if (imageBase64.length > 160000) throw apiError_('Supplier bill picture is too large.', 413);
+  const properties = PropertiesService.getScriptProperties();
+  let folderId = String(properties.getProperty('SUPPLIER_INVOICE_FOLDER_ID') || '').trim();
+  if (!folderId) {
+    const folder = Drive.Files.create({ name: 'Sales App Supplier Invoices', mimeType: 'application/vnd.google-apps.folder' }, null, { fields: 'id' });
+    folderId = folder.id;
+    properties.setProperty('SUPPLIER_INVOICE_FOLDER_ID', folderId);
+  }
+  const name = number + '-supplier-invoice.jpg';
+  const blob = Utilities.newBlob(Utilities.base64Decode(imageBase64), 'image/jpeg', name);
+  return Drive.Files.create({ name: name, mimeType: 'image/jpeg', parents: [folderId] }, blob, { fields: 'id' }).id;
 }
 
 function createSupplier_(config, payload, userEmail) {
@@ -896,7 +1038,7 @@ function createProcurement_(config, payload, userEmail) {
   ensureProcurementSchema_(config);
   const requestId = String(payload.requestId || '').trim();
   if (!requestId || requestId.length > 120) throw apiError_('Purchase request is invalid.', 400);
-  const tables = getTables_(config, ['Suppliers', 'Purchase Orders', 'Purchase Items', 'Supplier Payments', 'Inventory', 'Inventory Batches']);
+  const tables = getTables_(config, ['Suppliers', 'Purchase Orders', 'Purchase Items', 'Supplier Payments', 'Inventory', 'Inventory Batches', 'Finance Entries']);
   const orders = tables['Purchase Orders'];
   const duplicate = orders.rows.find(function(row) { return String(row['Client Request ID']) === requestId; });
   if (duplicate) return { number: String(duplicate['PO #']), total: Number(duplicate['PO Total']), due: Number(duplicate['Amount Due']), duplicate: true };
@@ -908,6 +1050,15 @@ function createProcurement_(config, payload, userEmail) {
     throw apiError_('Enter a valid transportation cost.', 400);
   }
   const transportationShares = allocateProcurementTransportation_(inputs, transportation);
+  const invoiceDate = String(payload.supplierInvoiceDate || '').trim();
+  if (invoiceDate) {
+    const parsed = new Date(invoiceDate + 'T00:00:00Z');
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(invoiceDate) || !Number.isFinite(parsed.getTime()) || parsed.toISOString().slice(0,10) !== invoiceDate) {
+      throw apiError_('Enter a valid supplier invoice date.', 400);
+    }
+  }
+  const invoiceImageBase64 = String(payload.invoiceImageBase64 || '');
+  if (invoiceImageBase64.length > 160000) throw apiError_('Supplier bill picture is too large.', 413);
   const supplier = payload.supplier || {};
   const suppliers = tables.Suppliers;
   const plans = [], cells = [], imageUploads = [];
@@ -1026,6 +1177,10 @@ function createProcurement_(config, payload, userEmail) {
     } });
   });
   const transportationPaidSeparately = payload.transportationPaidSeparately === true && transportation > 0;
+  const transportationMethod = transportationPaidSeparately ? String(payload.transportationPaymentMethod || '').trim() : '';
+  if (transportationMethod && !['Cash', 'UPI', 'Card', 'Bank transfer'].includes(transportationMethod)) {
+    throw apiError_('Choose a valid transportation payment method.', 400);
+  }
   const supplierTotal = batchCost_(total - (transportationPaidSeparately ? transportation : 0));
   const paid = Number(payload.paid || 0), method = String(payload.method || '').trim();
   if (!Number.isFinite(paid) || paid < 0 || paid > supplierTotal || Math.abs(paid * 100 - Math.round(paid * 100)) > 0.000001 ||
@@ -1033,13 +1188,15 @@ function createProcurement_(config, payload, userEmail) {
   const due = batchCost_(supplierTotal - paid);
   const totalPaid = batchCost_(paid + (transportationPaidSeparately ? transportation : 0));
   const reference = String(payload.invoiceReference || '').trim().slice(0,120);
-  plans.push({ title: 'Purchase Orders', table: orders, rowNumber: orderRow, record: {
+  const orderRecord = {
     'PO #': number, Date: date, Supplier: String(supplierRow.Name), Items: inputs.length, 'PO Total': total,
     'Payment Status': due === 0 ? 'Paid' : totalPaid === 0 ? 'Due' : 'Partial',
     'Supplier ID': String(supplierRow['Supplier ID']), 'Invoice Reference': reference,
     'Amount Paid': totalPaid, 'Amount Due': due, 'Client Request ID': requestId, 'Created By': userEmail,
-    'Transportation Cost': transportation, 'Transportation Paid Separately': transportationPaidSeparately
-  } });
+    'Transportation Cost': transportation, 'Transportation Paid Separately': transportationPaidSeparately,
+    'Supplier Invoice Date': invoiceDate, 'Supplier Invoice Image ID': '', 'Transportation Payment Method': transportationMethod
+  };
+  plans.push({ title: 'Purchase Orders', table: orders, rowNumber: orderRow, record: orderRecord });
   if (paid > 0) {
     const payments = tables['Supplier Payments'];
     plans.push({ title: payments.title, table: payments, rowNumber: nextFreeRow_(payments), record: {
@@ -1047,6 +1204,18 @@ function createProcurement_(config, payload, userEmail) {
       Amount: paid, Method: method, 'Recorded By': userEmail
     } });
   }
+  const supplierAllocation = financeAccountAmounts_(paid, method);
+  const freightAllocation = financeAccountAmounts_(transportationPaidSeparately ? transportation : 0, transportationMethod);
+  const finance = tables['Finance Entries'];
+  const allocation = {
+    cash: supplierAllocation.cash + freightAllocation.cash,
+    bank: supplierAllocation.bank + freightAllocation.bank,
+    unallocated: supplierAllocation.unallocated + freightAllocation.unallocated
+  };
+  const paymentMethods = [paid > 0 ? method : '', transportationMethod].filter(Boolean);
+  const financeRecord = financeRecord_('EXPENSE', 'Procurement', total, totalPaid,
+    Array.from(new Set(paymentMethods)).join(' + '), String(supplierRow.Name), number, 'procurement:' + requestId, userEmail, date, allocation);
+  plans.push({ title: finance.title, table: finance, rowNumber: nextFreeRow_(finance), record: financeRecord });
   const priceUpdates = [];
   const changedCostSkus = new Set();
   costUpdates.forEach(function(update, sku) {
@@ -1093,11 +1262,18 @@ function createProcurement_(config, payload, userEmail) {
       image.record['Image ID'] = id;
       uploaded.push(id);
     });
-    writeRecords_(config, plans, ['Suppliers', 'Purchase Orders', 'Purchase Items', 'Supplier Payments', 'Inventory', 'Inventory Batches', 'Price History', 'Sales Items'], cells);
+    if (invoiceImageBase64) {
+      const id = saveSupplierInvoiceImage_(invoiceImageBase64, number);
+      orderRecord['Supplier Invoice Image ID'] = id;
+      uploaded.push(id);
+    }
+    writeRecords_(config, plans, ['Suppliers', 'Purchase Orders', 'Purchase Items', 'Supplier Payments', 'Inventory', 'Inventory Batches', 'Price History', 'Sales Items', 'Finance Entries'], cells);
   } catch (error) {
     if (uploaded.length) {
       try {
-        const savedIds = new Set(getTable_(config, 'Inventory').rows.map(function(row) { return String(row['Image ID'] || ''); }));
+        const persisted = getTables_(config, ['Inventory', 'Purchase Orders']);
+        const savedIds = new Set(persisted.Inventory.rows.map(function(row) { return String(row['Image ID'] || ''); })
+          .concat(persisted['Purchase Orders'].rows.map(function(row) { return String(row['Supplier Invoice Image ID'] || ''); })));
         uploaded.filter(function(id) { return !savedIds.has(id); }).forEach(function(id) {
           Drive.Files.update({ trashed: true }, id);
         });
@@ -2680,7 +2856,7 @@ function getTables_(config, requestedTitles) {
   titles.forEach(function (title) {
     if (!APP.sheets[title]) throw apiError_('Unsupported sheet tab: ' + title, 500);
     if (title === 'Stock Adjustments') ensureStockAdjustmentsSheet_(config);
-    if (title === 'Inventory Batches' || title === 'Price History') ensureInventoryLedgerSheet_(config, title);
+    if (title === 'Inventory Batches' || title === 'Price History' || title === 'Finance Entries') ensureInventoryLedgerSheet_(config, title);
     if (title === 'Sales Returns') ensureSalesReturnsSheet_(config);
     if (title === 'Inventory') {
       ensureSalesReturnsSheet_(config);

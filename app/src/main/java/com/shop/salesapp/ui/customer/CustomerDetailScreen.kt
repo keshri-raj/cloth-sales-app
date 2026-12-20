@@ -97,7 +97,7 @@ fun CustomerDetailScreen(
         sales.forEach { add(CustomerHistoryItem("sale:${it.number}", it.date, invoice = it)) }
         orders.forEach { add(CustomerHistoryItem("request:${it.number}", it.date, orderRequest = it)) }
     }.sortedWith(compareByDescending<CustomerHistoryItem> { it.date }.thenByDescending { it.key })
-    val dueBills = sales.filter { it.due > 0 }.sortedByDescending { it.date }
+    val dueBills = sales.filter { !it.isVoided && it.due > 0 }.sortedBy { it.date }
     val recentPayments = finance?.payments.orEmpty()
     val voidedPaymentCount = recentPayments.count { it.isVoided }
     val visibleRecentPayments = recentPayments.filter { showVoidedCustomerPayments || !it.isVoided }
@@ -115,10 +115,14 @@ fun CustomerDetailScreen(
             } else {
                 Surface(shape = RoundedCornerShape(16.dp), color = SoftBlue, modifier = Modifier.fillMaxWidth()) {
                     Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text(tr("Account summary", "खाते का सार"), color = Ink, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                        if (historyTab == "Payments") {
+                            Text(tr("You’ll get", "लेना है"), color = Muted, fontSize = 14.sp)
+                            Text("₹${summary.currentDue}", color = Color(0xFF0B6B63), fontSize = 30.sp, fontWeight = FontWeight.Bold)
+                            Text(tr("${dueBills.size} open bills", "${dueBills.size} बकाया बिल"), color = Muted, fontSize = 13.sp)
+                        } else Text(tr("Account summary", "खाते का सार"), color = Ink, fontSize = 18.sp, fontWeight = FontWeight.Bold)
                         FinanceSummaryRow(tr("Total purchases", "कुल खरीद"), "₹${summary.totalPurchases}", Ink)
                         FinanceSummaryRow(tr("Received", "मिला"), "₹${summary.totalPaid}", Teal)
-                        FinanceSummaryRow(tr("Current due", "कुल बकाया"), "₹${summary.currentDue}", if (summary.currentDue > 0) Color(0xFFC62828) else Teal)
+                        if (historyTab != "Payments") FinanceSummaryRow(tr("Current due", "कुल बकाया"), "₹${summary.currentDue}", if (summary.currentDue > 0) Color(0xFFC62828) else Teal)
                         if (summary.advanceBalance > 0) FinanceSummaryRow(tr("Advance credit", "अग्रिम जमा"), "₹${summary.advanceBalance}", Color(0xFF1769AA))
                         FinanceSummaryRow(tr("Bills", "बिल"), summary.invoiceCount.toString(), Muted)
                     }
@@ -301,6 +305,7 @@ fun CustomerDetailScreen(
                         shape = RoundedCornerShape(14.dp)
                     ) { Text(tr("Receive customer payment · ₹${finance?.currentDue}", "ग्राहक से भुगतान लें · ₹${finance?.currentDue}"), fontSize = 16.sp) }
                 }
+                item { Text(tr("Open bills", "बकाया बिल"), color = Ink, fontSize = 18.sp, fontWeight = FontWeight.Bold) }
                 if (dueBills.isEmpty() && (loading || financeLoading)) item { CircularProgressIndicator(modifier = Modifier.padding(10.dp)) }
                 else if (dueBills.isEmpty()) item { Text(tr("No unpaid bills. This account is settled.", "कोई बकाया बिल नहीं है। यह खाता पूरा चुका दिया गया है।"), color = Teal, modifier = Modifier.padding(8.dp)) }
                 else itemsIndexed(dueBills, key = { index, bill -> "due:$index:${bill.number}" }) { _, bill ->
@@ -452,6 +457,10 @@ fun CustomerDetailScreen(
                         singleLine = true,
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number)
                     )
+                    Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                        OutlinedButton(onClick = { customerPaymentAmount = due.toString() }, modifier = Modifier.weight(1f), enabled = due > 0) { Text("Full due ₹$due") }
+                        OutlinedButton(onClick = { customerPaymentAmount = (due / 2).toString() }, modifier = Modifier.weight(1f), enabled = due >= 2) { Text("Half ₹${due / 2}") }
+                    }
                     Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
                         listOf("Cash", "UPI", "Card").forEach { method ->
                             if (customerPaymentMethod == method) Button(onClick = { customerPaymentMethod = method }, modifier = Modifier.weight(1f), contentPadding = PaddingValues(2.dp)) { Text(method, fontSize = 13.sp) }

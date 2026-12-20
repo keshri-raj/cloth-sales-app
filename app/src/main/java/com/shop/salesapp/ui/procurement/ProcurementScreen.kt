@@ -1,6 +1,9 @@
 package com.shop.salesapp.ui.procurement
 
+import android.app.DatePickerDialog
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import androidx.compose.foundation.Image
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
@@ -15,6 +18,9 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.AddAPhoto
+import androidx.compose.material.icons.rounded.CalendarToday
+import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.QrCode2
@@ -23,6 +29,13 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
@@ -51,6 +64,9 @@ import kotlinx.coroutines.launch
 import java.math.BigDecimal
 import java.math.RoundingMode
 import java.util.UUID
+import java.time.LocalDate
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 import kotlin.math.roundToInt
 
 private enum class PurchaseStep { SUPPLIER, ITEMS, REVIEW }
@@ -92,6 +108,7 @@ internal fun ProcurementScreen(
     products: List<Product>,
     initialOverview: ProcurementOverview?,
     localSuppliers: List<Supplier>,
+    loadInvoicePhoto: suspend (String) -> ByteArray?,
     onTakeProductPhoto: ((String, Bitmap) -> Unit) -> Unit,
     onChooseProductPhoto: ((String, Bitmap) -> Unit) -> Unit,
     imageLoader: suspend (String) -> ByteArray?,
@@ -124,9 +141,14 @@ internal fun ProcurementScreen(
     var variantProduct by remember { mutableStateOf<Product?>(null) }
     val pendingLines = remember { mutableStateListOf<PurchaseLine>() }
     val lines = remember { mutableStateListOf<PurchaseLine>() }
-    var invoice by remember { mutableStateOf("") }
+    var invoiceDate by remember { mutableStateOf(LocalDate.now(ZoneId.of("Asia/Kolkata"))) }
+    var invoiceImageBase64 by remember { mutableStateOf("") }
+    var invoicePhoto by remember { mutableStateOf<Bitmap?>(null) }
+    var viewedInvoice by remember { mutableStateOf<String?>(null) }
+    val context = LocalContext.current
     var transportationText by remember { mutableStateOf("") }
     var transportationPaidSeparately by remember { mutableStateOf(false) }
+    var transportationPaymentMethod by remember { mutableStateOf("") }
     var paid by remember { mutableStateOf("") }
     var method by remember { mutableStateOf("") }
     var saving by remember { mutableStateOf(false) }
@@ -322,33 +344,47 @@ internal fun ProcurementScreen(
                     label = { Text(tr("Transportation cost (₹)", "परिवहन लागत (₹)")) },
                     placeholder = { Text("0") }, singleLine = true, isError = transportation == null,
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal))
-                Box(Modifier.weight(1f).fillMaxWidth()) {
-                    LazyColumn(Modifier.fillMaxSize().padding(vertical = 8.dp), contentPadding = PaddingValues(bottom = 60.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        items(lines.size) { index ->
-                            val line = lines[index]
-                            val landed = landedLines[index]
-                            ProcurementLineCard(
-                                line = line,
-                                landed = landed,
-                                showTransportPrices = (transportation?.signum() ?: 0) > 0,
-                                onEditFull = { editIndex = index; editLine = line },
-                                onQuantityChange = { quantity ->
-                                    val rounded = BigDecimal.valueOf(quantity.coerceIn(0.0, 100000.0)).setScale(3, RoundingMode.HALF_UP).toDouble()
-                                    lines[index] = line.copy(quantity = rounded)
-                                },
-                                onEditCost = { priceEdit = index to PriceTarget.COST },
-                                onEditSelling = { priceEdit = index to PriceTarget.SELLING },
-                                onEditMeasure = { measureEditIndex = index },
-                                onRemove = { lines.removeAt(index) }
-                            )
-                        }
+                LazyColumn(
+                    Modifier.weight(1f).fillMaxWidth().padding(vertical = 8.dp),
+                    contentPadding = PaddingValues(bottom = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    items(lines.size) { index ->
+                        val line = lines[index]
+                        val landed = landedLines[index]
+                        ProcurementLineCard(
+                            line = line,
+                            landed = landed,
+                            showTransportPrices = (transportation?.signum() ?: 0) > 0,
+                            onEditFull = { editIndex = index; editLine = line },
+                            onQuantityChange = { quantity ->
+                                val rounded = BigDecimal.valueOf(quantity.coerceIn(0.0, 100000.0)).setScale(3, RoundingMode.HALF_UP).toDouble()
+                                lines[index] = line.copy(quantity = rounded)
+                            },
+                            onEditCost = { priceEdit = index to PriceTarget.COST },
+                            onEditSelling = { priceEdit = index to PriceTarget.SELLING },
+                            onEditMeasure = { measureEditIndex = index },
+                            onRemove = { lines.removeAt(index) }
+                        )
+                    }
+                }
+                Row(
+                    Modifier.fillMaxWidth().padding(bottom = 10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Button(
+                        onClick = { step = PurchaseStep.REVIEW; error = null },
+                        enabled = transportation != null && landedPricesValid && lines.isNotEmpty() &&
+                            lines.all { validQuantity(it.quantity, it.unit) && (it.fractionalQuantity || it.quantity % 1.0 == 0.0) &&
+                                (it.unit == it.pricingUnit || validQuantity(it.measureQuantity, it.pricingUnit)) &&
+                                (it.sourceSku.isBlank() || it.sizeVariant.isNotBlank()) },
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text("${tr("Review purchase", "खरीद की समीक्षा")}${if (lines.isNotEmpty()) " · ${money(total)}" else ""}")
                     }
                     Surface(
-                        modifier = Modifier
-                            .align(Alignment.BottomEnd)
-                            .padding(end = 12.dp, bottom = 12.dp)
-                            .size(64.dp)
-                            .clickable { itemQuery = ""; picker = true },
+                        modifier = Modifier.size(56.dp).clickable { itemQuery = ""; picker = true },
                         shape = CircleShape,
                         color = Color.White,
                         shadowElevation = 6.dp,
@@ -359,20 +395,36 @@ internal fun ProcurementScreen(
                                 Icons.Rounded.Add,
                                 contentDescription = tr("Add item", "सामान जोड़ें"),
                                 tint = Color(0xFF217A45),
-                                modifier = Modifier.size(36.dp)
+                                modifier = Modifier.size(34.dp)
                             )
                         }
                     }
-                }
-                Button(onClick = { step = PurchaseStep.REVIEW; error = null }, enabled = transportation != null && landedPricesValid && lines.isNotEmpty() && lines.all { validQuantity(it.quantity, it.unit) && (it.fractionalQuantity || it.quantity % 1.0 == 0.0) && (it.unit == it.pricingUnit || validQuantity(it.measureQuantity, it.pricingUnit)) && (it.sourceSku.isBlank() || it.sizeVariant.isNotBlank()) }, modifier = Modifier.fillMaxWidth().padding(bottom = 10.dp)) {
-                    Text("${tr("Review purchase", "खरीद की समीक्षा")}${if (lines.isNotEmpty()) " · ${money(total)}" else ""}")
                 }
             }
             PurchaseStep.REVIEW -> {
                 Column(Modifier.weight(1f).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     SupplierSummary(supplier, onEdit = { if (!saving) step = PurchaseStep.SUPPLIER })
-                    OutlinedTextField(invoice, { invoice = it.take(120) }, Modifier.fillMaxWidth(),
-                        label = { Text(tr("Supplier invoice reference (optional)", "बिल नंबर (वैकल्पिक)")) }, enabled = !saving, singleLine = true)
+                    OutlinedButton(
+                        onClick = {
+                            DatePickerDialog(context, { _, year, month, day ->
+                                invoiceDate = LocalDate.of(year, month + 1, day)
+                            }, invoiceDate.year, invoiceDate.monthValue - 1, invoiceDate.dayOfMonth).show()
+                        },
+                        enabled = !saving, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(12.dp)
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text(tr("Supplier invoice date", "आपूर्तिकर्ता बिल की तारीख"), color = Muted, fontSize = 12.sp)
+                            Text(invoiceDate.format(DateTimeFormatter.ofPattern("dd MMM yyyy")), color = Ink, fontWeight = FontWeight.SemiBold)
+                        }
+                        Icon(Icons.Rounded.CalendarToday, contentDescription = null, tint = Ink)
+                    }
+                    PurchaseInvoiceItems(lines, merchandiseTotal.toDouble())
+                    SupplierInvoiceAttachment(
+                        photo = invoicePhoto, enabled = !saving,
+                        onTake = { onTakeProductPhoto { base64, bitmap -> invoiceImageBase64 = base64; invoicePhoto = bitmap } },
+                        onChoose = { onChooseProductPhoto { base64, bitmap -> invoiceImageBase64 = base64; invoicePhoto = bitmap } },
+                        onRemove = { invoiceImageBase64 = ""; invoicePhoto = null }
+                    )
                     Surface(Modifier.fillMaxWidth(), color = SoftBlue, shape = RoundedCornerShape(14.dp)) {
                         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             Text("${lines.size} ${tr("items", "सामान")}", fontWeight = FontWeight.Bold, color = Ink)
@@ -385,6 +437,16 @@ internal fun ProcurementScreen(
                                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                                     Checkbox(transportationPaidSeparately, { transportationPaidSeparately = it }, enabled = !saving)
                                     Text(tr("Transportation paid separately", "परिवहन का भुगतान अलग से"), color = Ink)
+                                }
+                                if (transportationPaidSeparately) {
+                                    Text(tr("Transportation payment", "परिवहन भुगतान"), color = Ink, fontWeight = FontWeight.SemiBold)
+                                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                                        listOf("Cash", "UPI", "Card").forEach { option ->
+                                            FilterChip(selected = transportationPaymentMethod == option,
+                                                onClick = { transportationPaymentMethod = option }, label = { Text(option) },
+                                                enabled = !saving, modifier = Modifier.weight(1f))
+                                        }
+                                    }
                                 }
                             }
                             OutlinedTextField(paid, { paid = it }, Modifier.fillMaxWidth(), label = { Text(if (transportationPaidSeparately) tr("Paid to supplier (₹)", "आपूर्तिकर्ता को भुगतान (₹)") else tr("Paid now (₹)", "अभी भुगतान (₹)")) },
@@ -404,7 +466,7 @@ internal fun ProcurementScreen(
                 Button(
                     onClick = {
                         val chosen = supplier ?: return@Button
-                        val request = PurchaseRequest(requestId, chosen, lines.toList(), invoice, amount ?: 0.0, method, transportation?.toDouble() ?: 0.0, transportationPaidSeparately)
+                        val request = PurchaseRequest(requestId, chosen, lines.toList(), "", amount ?: 0.0, method, transportation?.toDouble() ?: 0.0, transportationPaidSeparately, invoiceDate.toString(), invoiceImageBase64, transportationPaymentMethod)
                         saving = true; error = null
                         scope.launch {
                             try { saved = savePurchase(request) }
@@ -415,7 +477,8 @@ internal fun ProcurementScreen(
                     },
                     enabled = !saving && supplier != null && amount != null && amount <= supplierTotal &&
                         kotlin.math.abs(amount * 100 - kotlin.math.round(amount * 100)) < 0.000001 &&
-                        (amount == 0.0 || method.isNotBlank()),
+                        (amount == 0.0 || method.isNotBlank()) &&
+                        (!transportationPaidSeparately || (transportation?.signum() ?: 0) == 0 || transportationPaymentMethod.isNotBlank()),
                     modifier = Modifier.fillMaxWidth().padding(bottom = 10.dp)
                 ) { Text(if (saving) tr("Saving…", "सहेज रहे हैं…") else tr("Save purchase", "खरीद सहेजें")) }
             }
@@ -486,6 +549,12 @@ internal fun ProcurementScreen(
                     Column {
                         Text(purchase.supplier, fontWeight = FontWeight.Bold, color = Ink)
                         Text("${purchase.number} · ${purchase.date}", color = Muted)
+                        if (purchase.supplierInvoiceDate.isNotBlank()) {
+                            Text("${tr("Invoice date", "बिल की तारीख")}: ${purchase.supplierInvoiceDate}", color = Muted, fontSize = 12.sp)
+                        }
+                        if (purchase.hasInvoicePhoto) {
+                            TextButton(onClick = { viewedInvoice = purchase.number }) { Text(tr("View supplier bill", "आपूर्तिकर्ता बिल देखें")) }
+                        }
                         AmountRow(tr("Total", "कुल"), money(purchase.total))
                         AmountRow(tr("Due", "बाकी"), money(purchase.due))
                         HorizontalDivider()
@@ -496,11 +565,96 @@ internal fun ProcurementScreen(
                 }
             } }, confirmButton = { TextButton(onClick = { showHistory = false }) { Text(tr("Close", "बंद करें")) } })
     }
+    viewedInvoice?.let { number ->
+        SupplierInvoicePhotoDialog(number, loadInvoicePhoto, onDismiss = { viewedInvoice = null })
+    }
     saved?.let { result ->
         AlertDialog(onDismissRequest = onSaved, title = { Text(tr("Purchase saved", "खरीद सहेजी गई")) },
             text = { Text("${result.number}\n${money(result.total)} · ${tr("Due", "बाकी")} ${money(result.due)}") },
             confirmButton = { TextButton(onClick = onSaved) { Text(tr("Done", "हो गया")) } })
     }
+}
+
+@Composable
+private fun PurchaseInvoiceItems(lines: List<PurchaseLine>, merchandiseTotal: Double) {
+    Surface(Modifier.fillMaxWidth(), shape = RoundedCornerShape(12.dp), color = Color.White,
+        border = BorderStroke(1.dp, Color(0xFFE2E8F0))) {
+        Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text(tr("Item", "सामान"), Modifier.weight(1.6f), color = Muted, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                Text(tr("Qty", "मात्रा"), Modifier.weight(0.8f), color = Muted, fontSize = 12.sp, textAlign = TextAlign.End)
+                Text(tr("Price", "कीमत"), Modifier.weight(1f), color = Muted, fontSize = 12.sp, textAlign = TextAlign.End)
+                Text(tr("Total", "कुल"), Modifier.weight(1f), color = Muted, fontSize = 12.sp, textAlign = TextAlign.End)
+            }
+            HorizontalDivider()
+            lines.forEach { line ->
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1.6f).padding(end = 3.dp)) {
+                        Text(line.name, color = Ink, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                        if (line.sizeVariant.isNotBlank()) Text(line.sizeVariant, color = Muted, fontSize = 11.sp)
+                    }
+                    Column(Modifier.weight(0.8f), horizontalAlignment = Alignment.End) {
+                        Text("${formatQuantity(line.quantity)} ${unitShort(line.unit)}", color = Ink, fontSize = 12.sp)
+                        if (line.unit != line.pricingUnit) Text("${formatQuantity(line.measureQuantity)} ${unitShort(line.pricingUnit)}", color = Muted, fontSize = 11.sp)
+                    }
+                    Text("${money(line.unitCost)}/${unitShort(line.pricingUnit)}", Modifier.weight(1f), color = Ink, fontSize = 12.sp, textAlign = TextAlign.End)
+                    Text(money(line.lineTotal), Modifier.weight(1f), color = Ink, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, textAlign = TextAlign.End)
+                }
+                HorizontalDivider(color = Color(0xFFF1F5F9))
+            }
+            AmountRow(tr("Items total", "सामान का कुल"), money(merchandiseTotal))
+        }
+    }
+}
+
+@Composable
+private fun SupplierInvoiceAttachment(photo: Bitmap?, enabled: Boolean, onTake: () -> Unit, onChoose: () -> Unit, onRemove: () -> Unit) {
+    Surface(Modifier.fillMaxWidth(), shape = RoundedCornerShape(12.dp), color = Color.White,
+        border = BorderStroke(1.dp, Color(0xFFE2E8F0))) {
+        Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text(tr("Supplier bill attachment", "आपूर्तिकर्ता बिल की तस्वीर"), Modifier.weight(1f), color = Ink, fontWeight = FontWeight.SemiBold)
+                if (photo != null) IconButton(onClick = onRemove, enabled = enabled, modifier = Modifier.size(32.dp)) {
+                    Icon(Icons.Rounded.DeleteOutline, contentDescription = tr("Remove attachment", "तस्वीर हटाएँ"), tint = MaterialTheme.colorScheme.error)
+                }
+            }
+            if (photo != null) Image(photo.asImageBitmap(), contentDescription = tr("Supplier bill", "आपूर्तिकर्ता बिल"),
+                modifier = Modifier.fillMaxWidth().heightIn(max = 180.dp), contentScale = ContentScale.Fit)
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(onClick = onTake, enabled = enabled, modifier = Modifier.weight(1f)) {
+                    Icon(Icons.Rounded.AddAPhoto, null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(5.dp)); Text(tr("Camera", "कैमरा"))
+                }
+                OutlinedButton(onClick = onChoose, enabled = enabled, modifier = Modifier.weight(1f)) {
+                    Icon(Icons.Rounded.PhotoLibrary, null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(5.dp)); Text(tr("Gallery", "गैलरी"))
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SupplierInvoicePhotoDialog(number: String, loadPhoto: suspend (String) -> ByteArray?, onDismiss: () -> Unit) {
+    var photo by remember(number) { mutableStateOf<Bitmap?>(null) }
+    var loading by remember(number) { mutableStateOf(true) }
+    LaunchedEffect(number) {
+        try {
+            photo = loadPhoto(number)?.let { BitmapFactory.decodeByteArray(it, 0, it.size) }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            photo = null
+        } finally { loading = false }
+    }
+    AlertDialog(onDismissRequest = onDismiss, title = { Text(tr("Supplier bill", "आपूर्तिकर्ता बिल")) },
+        text = {
+            val bitmap = photo
+            if (bitmap != null) Image(bitmap.asImageBitmap(), contentDescription = tr("Supplier invoice", "आपूर्तिकर्ता बिल"),
+                modifier = Modifier.fillMaxWidth().heightIn(max = 460.dp), contentScale = ContentScale.Fit)
+            else Text(if (loading) tr("Loading bill…", "बिल लोड हो रहा है…") else tr("Could not load bill", "बिल लोड नहीं हुआ"))
+        },
+        confirmButton = { TextButton(onClick = onDismiss) { Text(tr("Close", "बंद करें")) } })
 }
 
 @Composable
@@ -597,7 +751,7 @@ private fun ProcurementLineCard(
         color = Color.White,
         border = BorderStroke(1.dp, Color(0xFFE2E8F0))
     ) {
-        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f).clickable(onClick = onEditFull)) {
                     Text(
@@ -631,6 +785,14 @@ private fun ProcurementLineCard(
                     compact = true,
                     stockLimit = false
                 )
+                IconButton(onClick = onRemove, modifier = Modifier.size(32.dp)) {
+                    Icon(
+                        Icons.Rounded.DeleteOutline,
+                        contentDescription = tr("Remove item", "हटाएँ"),
+                        tint = MaterialTheme.colorScheme.error,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
             }
 
             if (line.unit != line.pricingUnit) {
@@ -678,105 +840,72 @@ private fun ProcurementLineCard(
                 }
             }
 
-            Surface(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(12.dp),
-                color = Color(0xFFF8FAFC),
-                border = BorderStroke(1.dp, Color(0xFFEDF2F7))
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth().padding(10.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column(
-                        modifier = Modifier.weight(1f).clickable(onClick = onEditCost),
-                        horizontalAlignment = Alignment.Start
-                    ) {
-                        Text(tr("Cost price", "खरीद कीमत"), color = Muted, fontSize = 11.sp)
-                        Text(
-                            "${money(line.unitCost)}/${unitShort(line.pricingUnit)}",
-                            color = Ink,
-                            fontSize = 14.sp,
-                            fontWeight = FontWeight.Bold
-                        )
-                        if (showTransportPrices) {
-                            Text(
-                                "${money(landed.unitCost.toDouble())} ${tr("landed", "परिवहन सहित")}",
-                                color = Color(0xFF217A45),
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.SemiBold
-                            )
-                        }
-                    }
-
-                    Column(
-                        modifier = Modifier.weight(1f).clickable(onClick = onEditSelling),
-                        horizontalAlignment = Alignment.Start
-                    ) {
-                        Text(tr("Selling price", "विक्रय कीमत"), color = Muted, fontSize = 11.sp)
-                        Text(
-                            "${money(line.sellingPrice.toDouble())}/${unitShort(line.pricingUnit)}",
-                            color = Ink,
-                            fontSize = 14.sp,
-                            fontWeight = FontWeight.Bold
-                        )
-                        if (showTransportPrices) {
-                            Text(
-                                "${money(landed.sellingPrice.toDouble())} ${tr("landed", "परिवहन सहित")}",
-                                color = Color(0xFF217A45),
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.SemiBold
-                            )
-                        }
-                    }
-
-                    Column(
-                        horizontalAlignment = Alignment.End
-                    ) {
-                        Text(tr("Line total", "कुल"), color = Muted, fontSize = 11.sp)
-                        Text(
-                            money(line.lineTotal),
-                            color = Color(0xFF217A45),
-                            fontSize = 15.sp,
-                            fontWeight = FontWeight.ExtraBold
-                        )
-                    }
-                }
-            }
-
             Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                if (line.sourceSku.isNotBlank() && line.sizeVariant.isBlank()) {
-                    TextButton(onClick = onEditFull, contentPadding = PaddingValues(0.dp)) {
-                        Text(
-                            "⚠️ ${tr("Enter variant name", "वेरिएंट का नाम भरें")}",
-                            color = MaterialTheme.colorScheme.error,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                    }
-                } else {
-                    TextButton(onClick = onEditFull, contentPadding = PaddingValues(0.dp)) {
-                        Text(
-                            "✏️ ${tr("Edit details", "जानकारी बदलें")}",
-                            color = Muted,
-                            fontSize = 12.sp
-                        )
-                    }
-                }
-                IconButton(onClick = onRemove, modifier = Modifier.size(32.dp)) {
-                    Icon(
-                        Icons.Rounded.DeleteOutline,
-                        contentDescription = tr("Remove item", "हटाएँ"),
-                        tint = MaterialTheme.colorScheme.error,
-                        modifier = Modifier.size(20.dp)
-                    )
-                }
+                ProcurementPriceBox(
+                    label = "${tr("Cost price", "खरीद कीमत")} / ${unitShort(line.pricingUnit)}",
+                    base = line.unitCost,
+                    adjusted = if (showTransportPrices) landed.unitCost.toDouble() else null,
+                    modifier = Modifier.weight(1.15f),
+                    onEdit = onEditCost
+                )
+                ProcurementPriceBox(
+                    label = "${tr("Selling price", "विक्रय कीमत")} / ${unitShort(line.pricingUnit)}",
+                    base = line.sellingPrice.toDouble(),
+                    adjusted = if (showTransportPrices) landed.sellingPrice.toDouble() else null,
+                    modifier = Modifier.weight(1.15f),
+                    onEdit = onEditSelling
+                )
+                ProcurementPriceBox(
+                    label = tr("Total", "कुल"),
+                    base = line.lineTotal,
+                    adjusted = null,
+                    modifier = Modifier.weight(0.85f)
+                )
             }
+
+            if (line.sourceSku.isNotBlank() && line.sizeVariant.isBlank()) {
+                Text(
+                    tr("Enter variant name", "वेरिएंट का नाम भरें"),
+                    modifier = Modifier.clickable(onClick = onEditFull),
+                    color = MaterialTheme.colorScheme.error,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ProcurementPriceBox(
+    label: String,
+    base: Double,
+    adjusted: Double?,
+    modifier: Modifier = Modifier,
+    onEdit: (() -> Unit)? = null
+) {
+    Surface(
+        modifier = if (onEdit != null) modifier.clickable(onClick = onEdit) else modifier,
+        shape = RoundedCornerShape(10.dp),
+        color = Color(0xFFF8FAFC),
+        border = BorderStroke(1.dp, Color(0xFFEDF2F7))
+    ) {
+        Column(Modifier.padding(horizontal = 7.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+            Text(label, color = Muted, fontSize = 11.sp)
+            Text(
+                buildAnnotatedString {
+                    append(money(base))
+                    if (adjusted != null) withStyle(SpanStyle(color = Color(0xFF217A45))) {
+                        append(" [${money(adjusted).removePrefix("₹")}]")
+                    }
+                },
+                color = Ink,
+                fontSize = 14.sp,
+                fontWeight = FontWeight.Bold
+            )
         }
     }
 }
