@@ -1041,51 +1041,69 @@ internal fun SalesApp(operationScope: CoroutineScope) {
             detailFinanceLoading = false
             return@LaunchedEffect
         }
-        detailBillsLoading = true
-        detailOrdersLoading = true
-        detailFinanceLoading = true
-        detailFinance = null
+        val normPhone = CustomerCache.normalizePhone(customer.phone)
         val cached = withContext(Dispatchers.IO) { CustomerHistoryCache.load(context, customer.phone) }
-        if (cached != null) {
-            detailBills = cached.sales
-            detailOrders = cached.orderRequests
-            detailBillsLoading = false
-            detailOrdersLoading = false
-        }
-        val token = idToken
-        if (!api.isConfigured || token == null) {
-            if (cached == null) {
-                detailBills = emptyList()
-                detailOrders = emptyList()
-            }
-            detailBillsLoading = false
-            detailOrdersLoading = false
-            detailFinanceLoading = false
-            return@LaunchedEffect
-        }
-        val (salesResult, requestsResult, financeResult) = coroutineScope {
-            val sales = async(Dispatchers.IO) { runCatchingCancellable { api.bills(token, customer.phone) } }
-            val requests = async(Dispatchers.IO) { runCatchingCancellable { api.orderRequests(token, customer.phone) } }
-            val finance = async(Dispatchers.IO) { runCatchingCancellable { api.customerFinance(token, customer.phone) } }
-            Triple(sales.await(), requests.await(), finance.await())
-        }
-        salesResult.onSuccess { detailBills = it }
-            .onFailure { message = it.message ?: "Could not load this customer's sales." }
-        requestsResult.onSuccess { detailOrders = it }
-            .onFailure { message = it.message ?: "Could not load this customer's order requests." }
-        financeResult.onSuccess { serverFinance ->
-            val localPayments = withContext(Dispatchers.IO) { LocalPaymentLog.load(context, customer.phone) }
-            detailFinance = mergeLocalPaymentLog(serverFinance, localPayments)
-        }
-            .onFailure { message = it.message ?: "Could not load this customer's payment balance." }
-        detailFinanceLoading = false
-        if (salesResult.isSuccess && requestsResult.isSuccess) {
-            withContext(Dispatchers.IO) {
-                CustomerHistoryCache.save(context, customer.phone, salesResult.getOrThrow(), requestsResult.getOrThrow())
-            }
-        }
+        val localSales = bills.filter { CustomerCache.normalizePhone(it.phone) == normPhone }
+        val localOrders = orderRequests.filter { CustomerCache.normalizePhone(it.customerPhone) == normPhone }
+        val cachedSales = cached?.sales.orEmpty()
+        val cachedOrders = cached?.orderRequests.orEmpty()
+        val mergedSales = (detailBills + cachedSales + localSales).distinctBy { it.number }
+        val mergedOrders = (detailOrders + cachedOrders + localOrders).distinctBy { it.number }
+
+        detailBills = mergedSales
+        detailOrders = mergedOrders
         detailBillsLoading = false
         detailOrdersLoading = false
+
+        if (detailFinance == null) {
+            val localPayments = withContext(Dispatchers.IO) { LocalPaymentLog.load(context, customer.phone) }
+            val cachedWallet = withContext(Dispatchers.IO) { WalletBalanceCache.load(context, normPhone) }
+            val advanceBalance = cachedWallet?.amount ?: 0
+            val validSales = mergedSales.filter { !it.isVoided }
+            val totalPurchases = validSales.sumOf { it.total }
+            val currentDue = validSales.sumOf { it.due }
+            val totalPaid = (totalPurchases - currentDue).coerceAtLeast(0)
+            detailFinance = CustomerFinance(
+                totalPurchases = totalPurchases,
+                totalPaid = totalPaid,
+                currentDue = currentDue,
+                invoiceCount = validSales.size,
+                payments = localPayments,
+                advanceBalance = advanceBalance
+            )
+        }
+        detailFinanceLoading = false
+
+        val token = idToken
+        if (!api.isConfigured || token == null) return@LaunchedEffect
+
+        coroutineScope {
+            launch(Dispatchers.IO) {
+                runCatchingCancellable { api.bills(token, customer.phone) }
+                    .onSuccess { freshSales ->
+                        withContext(Dispatchers.Main) { detailBills = freshSales }
+                    }
+            }
+            launch(Dispatchers.IO) {
+                runCatchingCancellable { api.orderRequests(token, customer.phone) }
+                    .onSuccess { freshOrders ->
+                        withContext(Dispatchers.Main) { detailOrders = freshOrders }
+                    }
+            }
+            launch(Dispatchers.IO) {
+                runCatchingCancellable { api.customerFinance(token, customer.phone) }
+                    .onSuccess { serverFinance ->
+                        val localPayments = LocalPaymentLog.load(context, customer.phone)
+                        val merged = mergeLocalPaymentLog(serverFinance, localPayments)
+                        withContext(Dispatchers.Main) { detailFinance = merged }
+                    }
+            }
+        }
+        if (detailBills.isNotEmpty() || detailOrders.isNotEmpty()) {
+            withContext(Dispatchers.IO) {
+                CustomerHistoryCache.save(context, customer.phone, detailBills, detailOrders)
+            }
+        }
     }
 
     val contactPicker = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
@@ -1280,6 +1298,37 @@ internal fun SalesApp(operationScope: CoroutineScope) {
         }
     }
 
+    fun openCustomerDetail(customer: ShopCustomer, tab: String = "Sales", navTab: Int? = null) {
+        selectedCustomer = customer
+        customerHistoryTab = tab
+        val normPhone = CustomerCache.normalizePhone(customer.phone)
+        val localSales = bills.filter { CustomerCache.normalizePhone(it.phone) == normPhone }
+        val localOrders = orderRequests.filter { CustomerCache.normalizePhone(it.customerPhone) == normPhone }
+        val localPayments = LocalPaymentLog.load(context, customer.phone)
+        val cachedWallet = WalletBalanceCache.load(context, normPhone)
+        val advanceBalance = cachedWallet?.amount ?: 0
+        val validSales = localSales.filter { !it.isVoided }
+        val totalPurchases = validSales.sumOf { it.total }
+        val currentDue = validSales.sumOf { it.due }
+        val totalPaid = (totalPurchases - currentDue).coerceAtLeast(0)
+
+        detailBills = localSales
+        detailOrders = localOrders
+        detailBillsLoading = false
+        detailOrdersLoading = false
+        detailFinance = CustomerFinance(
+            totalPurchases = totalPurchases,
+            totalPaid = totalPaid,
+            currentDue = currentDue,
+            invoiceCount = validSales.size,
+            payments = localPayments,
+            advanceBalance = advanceBalance
+        )
+        detailFinanceLoading = false
+        navigateTo(Screen.CustomerDetail)
+        if (navTab != null) selectedTab = navTab
+    }
+
     fun syncCustomerDetails(customer: ShopCustomer) {
         val token = idToken
         if (token == null || !api.isConfigured) {
@@ -1292,24 +1341,39 @@ internal fun SalesApp(operationScope: CoroutineScope) {
             detailOrdersLoading = true
             detailFinanceLoading = true
             coroutineScope {
-                val sales = async(Dispatchers.IO) { runCatchingCancellable { api.bills(token, customer.phone) } }
-                val requests = async(Dispatchers.IO) { runCatchingCancellable { api.orderRequests(token, customer.phone) } }
-                val finance = async(Dispatchers.IO) { runCatchingCancellable { api.customerFinance(token, customer.phone) } }
-                val salesResult = sales.await()
-                val requestsResult = requests.await()
-                val financeResult = finance.await()
-                salesResult.onSuccess { detailBills = it }
-                    .onFailure { message = it.message ?: "Could not sync this customer's bills." }
-                requestsResult.onSuccess { detailOrders = it }
-                    .onFailure { message = it.message ?: "Could not sync this customer's order requests." }
-                financeResult.onSuccess { serverFinance ->
-                    val localPayments = withContext(Dispatchers.IO) { LocalPaymentLog.load(context, customer.phone) }
-                    detailFinance = mergeLocalPaymentLog(serverFinance, localPayments)
-                }.onFailure { message = it.message ?: "Could not sync this customer's payment history." }
-                if (salesResult.isSuccess && requestsResult.isSuccess) {
-                    withContext(Dispatchers.IO) {
-                        CustomerHistoryCache.save(context, customer.phone, salesResult.getOrThrow(), requestsResult.getOrThrow())
-                    }
+                launch(Dispatchers.IO) {
+                    runCatchingCancellable { api.bills(token, customer.phone) }
+                        .onSuccess { freshSales ->
+                            withContext(Dispatchers.Main) { detailBills = freshSales }
+                        }
+                        .onFailure { err ->
+                            withContext(Dispatchers.Main) { message = err.message ?: "Could not sync this customer's bills." }
+                        }
+                }
+                launch(Dispatchers.IO) {
+                    runCatchingCancellable { api.orderRequests(token, customer.phone) }
+                        .onSuccess { freshOrders ->
+                            withContext(Dispatchers.Main) { detailOrders = freshOrders }
+                        }
+                        .onFailure { err ->
+                            withContext(Dispatchers.Main) { message = err.message ?: "Could not sync this customer's order requests." }
+                        }
+                }
+                launch(Dispatchers.IO) {
+                    runCatchingCancellable { api.customerFinance(token, customer.phone) }
+                        .onSuccess { serverFinance ->
+                            val localPayments = LocalPaymentLog.load(context, customer.phone)
+                            val merged = mergeLocalPaymentLog(serverFinance, localPayments)
+                            withContext(Dispatchers.Main) { detailFinance = merged }
+                        }
+                        .onFailure { err ->
+                            withContext(Dispatchers.Main) { message = err.message ?: "Could not sync this customer's payment history." }
+                        }
+                }
+            }
+            if (detailBills.isNotEmpty() || detailOrders.isNotEmpty()) {
+                withContext(Dispatchers.IO) {
+                    CustomerHistoryCache.save(context, customer.phone, detailBills, detailOrders)
                 }
             }
             detailBillsLoading = false
@@ -2048,7 +2112,7 @@ internal fun SalesApp(operationScope: CoroutineScope) {
                         newCustomerName = ""; newCustomerPhone = ""; newCustomerEmail = ""; newCustomerAddress = ""
                         navigateTo(Screen.AddCustomer)
                     },
-                    onCustomer = { selectedCustomer = it; customerHistoryTab = "Sales"; detailBills = emptyList(); detailOrders = emptyList(); detailFinance = null; navigateTo(Screen.CustomerDetail) }
+                    onCustomer = { openCustomerDetail(it, "Sales") }
                 )
                 Screen.CustomerDetail -> selectedCustomer?.let { customer ->
                     CustomerDetailScreen(
@@ -2758,13 +2822,7 @@ internal fun SalesApp(operationScope: CoroutineScope) {
                             billsLoading = false
                         }
                     },
-                    onCustomer = { customer ->
-                        selectedCustomer = customer
-                        customerHistoryTab = "Payments"
-                        detailBills = emptyList(); detailOrders = emptyList(); detailFinance = null
-                        navigateTo(Screen.CustomerDetail)
-                        selectedTab = 3
-                    },
+                    onCustomer = { customer -> openCustomerDetail(customer, "Payments", 3) },
                     onRetryPayment = { payment ->
                         val customer = cachedCustomers.firstOrNull { CustomerCache.normalizePhone(it.phone) == CustomerCache.normalizePhone(payment.customerPhone) }
                             ?: ShopCustomer("", payment.customerName, payment.customerPhone, "")
