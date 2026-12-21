@@ -56,7 +56,7 @@ object CustomerHistoryCache {
                         miscellaneousExtra = entry.optInt("miscellaneousExtra"),
                         items = (0 until (entry.optJSONArray("items")?.length() ?: 0)).mapNotNull { itemIndex ->
                             val item = entry.optJSONArray("items")?.optJSONObject(itemIndex) ?: return@mapNotNull null
-                            InvoiceLine(item.optString("sku"), item.optString("name"), item.optString("category"), item.optDouble("quantity"), item.optInt("unitPrice"), item.optInt("discount"), item.optInt("lineTotal"), item.optBoolean("voided", false), item.optBoolean("fractionalQuantity", false), item.optString("unit").ifBlank { if (item.optBoolean("fractionalQuantity", false)) "METRE" else "PIECE" }, item.optDouble("measureQuantity", 0.0).takeIf { it.isFinite() } ?: 0.0, item.optString("pricingUnit"))
+                            InvoiceLine(item.optString("sku"), item.optString("name"), item.optString("category"), item.optDouble("quantity"), item.optInt("unitPrice"), item.optInt("discount"), item.optInt("lineTotal"), item.optBoolean("voided", false), item.optBoolean("fractionalQuantity", false), item.optString("unit").ifBlank { if (item.optBoolean("fractionalQuantity", false)) "METRE" else "PIECE" }, item.optDouble("measureQuantity", 0.0).takeIf { it.isFinite() } ?: 0.0, item.optString("pricingUnit"), sizeVariant = item.optString("sizeVariant"))
                         }
                     )
                     "request" -> {
@@ -106,7 +106,7 @@ object CustomerHistoryCache {
                         .put("discount", sale.discount)
                         .put("miscellaneousExtra", sale.miscellaneousExtra)
                         .put("items", JSONArray(sale.items.map { item ->
-                            JSONObject().put("sku", item.sku).put("name", item.name).put("category", item.category)
+                            JSONObject().put("sku", item.sku).put("name", item.name).put("category", item.category).put("sizeVariant", item.sizeVariant)
                                 .put("quantity", item.quantity).put("unitPrice", item.unitPrice).put("discount", item.discount)
                                 .put("lineTotal", item.lineTotal).put("voided", item.voided)
                                 .put("fractionalQuantity", item.fractionalQuantity)

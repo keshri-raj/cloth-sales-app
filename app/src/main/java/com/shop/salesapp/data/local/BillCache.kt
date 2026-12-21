@@ -37,6 +37,7 @@ object BillCache {
                             sku = item.optString("sku"),
                             name = item.optString("name"),
                             category = item.optString("category"),
+                            sizeVariant = item.optString("sizeVariant"),
                             quantity = item.optDouble("quantity"),
                             unitPrice = item.optInt("unitPrice"),
                             discount = item.optInt("discount"),

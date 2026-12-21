@@ -74,7 +74,8 @@ data class InvoiceLine(
     val lineId: Int = 0,
     val returnedQuantity: Double = 0.0,
     val returnedMeasureQuantity: Double = 0.0,
-    val returnedAmount: Int = 0
+    val returnedAmount: Int = 0,
+    val sizeVariant: String = ""
 )
 data class ShopInvoice(
     val number: String,
@@ -613,6 +614,7 @@ class ShopApiClient(baseUrl: String) {
             val item = responseItems.optJSONObject(index) ?: continue
             createdItems += InvoiceLine(
                 sku = item.optString("sku"), name = item.optString("name"), category = item.optString("category"),
+                sizeVariant = item.optString("sizeVariant").ifBlank { item.optString("variant") },
                 quantity = item.optDouble("quantity"), unitPrice = item.optDouble("unitPrice").toInt(),
                 discount = item.optDouble("discount").toInt(), lineTotal = item.optDouble("lineTotal").toInt(),
                 fractionalQuantity = item.optBoolean("fractionalQuantity"),

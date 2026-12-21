@@ -2609,6 +2609,7 @@ internal fun SalesApp(operationScope: CoroutineScope) {
                                                 sku = line.product.sku,
                                                 name = line.product.name,
                                                 category = line.product.category,
+                                                sizeVariant = line.product.sizeVariant,
                                                 quantity = line.quantity,
                                                 unitPrice = line.unitPrice,
                                                 discount = 0,

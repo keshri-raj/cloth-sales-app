@@ -121,8 +121,10 @@ object InvoicePdfGenerator {
                 val nameLines = wrap(name, 30).take(2)
 
                 val variantDetails = mutableListOf<String>()
-                if (item.requiresMeasuredQuantity() && item.measureQuantity > 0) {
-                    variantDetails += "Variant: ${formatQuantity(item.measureQuantity)} ${unitShort(item.priceUnit())}"
+                if (item.sizeVariant.isNotBlank()) {
+                    variantDetails += "Size / Variant: ${item.sizeVariant}"
+                } else if (item.requiresMeasuredQuantity() && item.measureQuantity > 0) {
+                    variantDetails += "Size / Variant: ${formatQuantity(item.measureQuantity)} ${unitShort(item.priceUnit())}"
                 }
                 if (item.category.isNotBlank()) {
                     variantDetails += "Category: ${item.category}"
