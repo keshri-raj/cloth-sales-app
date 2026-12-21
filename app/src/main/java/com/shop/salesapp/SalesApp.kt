@@ -1690,7 +1690,7 @@ internal fun SalesApp(operationScope: CoroutineScope) {
         operationScope.launch {
             sharingBillNumber = bill.number
             runCatchingCancellable {
-                val bytes = withContext(Dispatchers.IO) { InvoicePdfGenerator.create(bill) }
+                val bytes = withContext(Dispatchers.IO) { InvoicePdfGenerator.create(bill, products.toList()) }
                 BillPdfShare.share(context, bill, bytes)
             }.onFailure { message = it.message ?: "Could not prepare this bill for sharing." }
             sharingBillNumber = null
@@ -1702,7 +1702,7 @@ internal fun SalesApp(operationScope: CoroutineScope) {
         invoicePdfPreparingNumbers = invoicePdfPreparingNumbers + bill.number
         operationScope.launch {
             try {
-                val bytes = withContext(Dispatchers.IO) { InvoicePdfGenerator.create(bill) }
+                val bytes = withContext(Dispatchers.IO) { InvoicePdfGenerator.create(bill, products.toList()) }
                 BillPdfShare.open(context, bill, bytes)
             } catch (error: CancellationException) {
                 throw error

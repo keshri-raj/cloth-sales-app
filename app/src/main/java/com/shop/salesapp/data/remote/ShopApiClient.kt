@@ -585,6 +585,9 @@ class ShopApiClient(baseUrl: String) {
             lineItems.put(
                 JSONObject()
                     .put("sku", line.product.sku)
+                    .put("name", line.product.name)
+                    .put("sizeVariant", line.product.sizeVariant)
+                    .put("category", line.product.category)
                     .put("quantity", line.quantity)
                     .put("unit", line.product.unit)
                     .put("pricingUnit", line.product.pricingUnit.ifBlank { line.product.unit })

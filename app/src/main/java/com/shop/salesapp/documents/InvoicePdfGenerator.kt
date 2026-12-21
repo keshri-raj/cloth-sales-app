@@ -28,7 +28,7 @@ object InvoicePdfGenerator {
     private val green = 0xFF2E7D32.toInt()
     private val paper = 0xFFFFFFFF.toInt()
 
-    fun create(bill: ShopInvoice): ByteArray {
+    fun create(bill: ShopInvoice, products: List<com.shop.salesapp.data.remote.Product> = emptyList()): ByteArray {
         require(!bill.isVoided) { "This bill has been cancelled." }
         require(bill.items.isNotEmpty()) { "Bill items are not available on this phone. Sync bills and try again." }
 
@@ -121,10 +121,14 @@ object InvoicePdfGenerator {
                 val nameLines = wrap(name, 30).take(2)
 
                 val variantDetails = mutableListOf<String>()
-                if (item.sizeVariant.isNotBlank()) {
-                    variantDetails += "Size / Variant: ${item.sizeVariant}"
+                val sizeVal = item.sizeVariant.ifBlank {
+                    products.firstOrNull { it.sku == item.sku }?.sizeVariant.orEmpty()
+                }
+                if (sizeVal.isNotBlank()) {
+                    val sizeLabel = if (sizeVal.startsWith("size", ignoreCase = true)) sizeVal else "Size: $sizeVal"
+                    variantDetails += sizeLabel
                 } else if (item.requiresMeasuredQuantity() && item.measureQuantity > 0) {
-                    variantDetails += "Size / Variant: ${formatQuantity(item.measureQuantity)} ${unitShort(item.priceUnit())}"
+                    variantDetails += "Size: ${formatQuantity(item.measureQuantity)} ${unitShort(item.priceUnit())}"
                 }
                 if (item.category.isNotBlank()) {
                     variantDetails += "Category: ${item.category}"
