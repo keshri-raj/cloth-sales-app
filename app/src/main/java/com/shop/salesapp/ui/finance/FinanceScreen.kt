@@ -82,34 +82,49 @@ internal fun FinanceScreen(
     var showAll by remember { mutableStateOf(false) }
     var editor by remember { mutableStateOf<String?>(null) }
     var settlementEntry by remember { mutableStateOf<FinanceEntry?>(null) }
-    val totals = financeTotals(entries)
 
     LaunchedEffect(refresh) {
-        loading = true
         error = null
+        if (refresh == 0) {
+            val cached = loadCache()
+            if (cached.isNotEmpty()) {
+                entries = cached
+                loading = false
+            }
+        } else {
+            if (entries.isEmpty()) loading = true
+        }
         try {
-            if (refresh == 0) entries = loadCache()
-            entries = loadEntries()
+            val remote = loadEntries()
+            entries = remote
+            error = null
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (failure: Exception) {
-            error = failure.message ?: "Could not sync finance entries."
+            if (entries.isEmpty()) {
+                error = failure.message ?: "Could not sync finance entries."
+            }
         } finally {
             loading = false
         }
     }
 
-    val today = LocalDate.now(ZoneId.of("Asia/Kolkata"))
-    val start = when (period) {
-        "Today" -> today
-        "Week" -> today.minusDays(6)
-        else -> today.withDayOfMonth(1)
+    val totals = remember(entries) { financeTotals(entries) }
+    val today = remember { LocalDate.now(ZoneId.of("Asia/Kolkata")) }
+    val start = remember(period, today) {
+        when (period) {
+            "Today" -> today
+            "Week" -> today.minusDays(6)
+            else -> today.withDayOfMonth(1)
+        }
     }
-    val periodTotals = financeTotals(entries.filter {
-        val date = runCatching { LocalDate.parse(it.date.take(10)) }.getOrNull()
-        date != null && !date.isBefore(start) && !date.isAfter(today)
-    })
-    val outstanding = entries.filter { it.type == "EXPENSE" && it.due > 0 }
+    val periodTotals = remember(entries, start, today) {
+        financeTotals(entries.filter {
+            val date = runCatching { LocalDate.parse(it.date.take(10)) }.getOrNull()
+            date != null && !date.isBefore(start) && !date.isAfter(today)
+        })
+    }
+    val outstanding = remember(entries) { entries.filter { it.type == "EXPENSE" && it.due > 0 } }
     Column(Modifier.fillMaxSize().padding(padding).padding(horizontal = 16.dp)) {
         Spacer(Modifier.height(8.dp))
         ScreenHeader(if (showAll) tr("Transactions", "लेनदेन") else tr("Finance", "वित्त"),
@@ -328,24 +343,49 @@ private fun OutstandingFundsContent(
     onReceivables: (() -> Unit)?,
     onPayables: (() -> Unit)?
 ) {
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    val collectAmount = customerDue?.toDouble()
+    val netBalance = remember(collectAmount, payableDue) {
+        if (collectAmount == null && payableDue == null) null
+        else (collectAmount ?: 0.0) - (payableDue ?: 0.0)
+    }
+
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             OutstandingMetric(
-                if (onReceivables != null) tr("You’ll get", "लेना है") else tr("To collect", "लेना है"),
-                customerDue?.toDouble(),
-                if (customerDuesLoading) tr("Syncing…", "सिंक…") else tr("$customerCount customers", "$customerCount ग्राहक"),
-                Color(0xFFB3F2DD),
-                Modifier.weight(1f),
-                onReceivables
+                label = tr("To collect", "लेना है"),
+                amount = collectAmount,
+                detail = if (customerDuesLoading) tr("Syncing…", "सिंक…") else tr("$customerCount customers", "$customerCount ग्राहक"),
+                color = Color(0xFFB3F2DD),
+                modifier = Modifier.weight(1f),
+                onClick = onReceivables
             )
             OutstandingMetric(
-                if (onPayables != null) tr("You’ll give", "देना है") else tr("To give", "देना है"),
-                payableDue,
-                payableDetail,
-                Color(0xFFFFC0B8),
-                Modifier.weight(1f),
-                onPayables
+                label = tr("To pay", "देना है"),
+                amount = payableDue,
+                detail = payableDetail,
+                color = Color(0xFFFFC0B8),
+                modifier = Modifier.weight(1f),
+                onClick = onPayables
             )
+        }
+        netBalance?.let { net ->
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = tr("Net position", "कुल स्थिति"),
+                    color = Color(0xFFC9D6E2),
+                    fontSize = 12.sp
+                )
+                Text(
+                    text = (if (net > 0) "+ " else "") + financeMoney(net),
+                    color = if (net >= 0) Color(0xFFB3F2DD) else Color(0xFFFFC0B8),
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Bold
+                )
+            }
         }
     }
 }
@@ -387,15 +427,55 @@ internal fun OutstandingFundsCard(
 }
 
 @Composable
-private fun OutstandingMetric(label: String, amount: Double?, detail: String, color: Color, modifier: Modifier, onClick: (() -> Unit)?) {
-    Surface(modifier.then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier), shape = RoundedCornerShape(14.dp), color = Color.White.copy(alpha = .12f)) {
-        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Text(label, Modifier.weight(1f), color = Color(0xFFC9D6E2), fontSize = 13.sp)
-                if (onClick != null) Icon(Icons.Rounded.ChevronRight, contentDescription = null, tint = color, modifier = Modifier.size(16.dp))
+private fun OutstandingMetric(
+    label: String,
+    amount: Double?,
+    detail: String,
+    color: Color,
+    modifier: Modifier = Modifier,
+    onClick: (() -> Unit)? = null
+) {
+    Surface(
+        modifier = modifier.then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier),
+        shape = RoundedCornerShape(16.dp),
+        color = Color.White.copy(alpha = 0.12f)
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = label,
+                    modifier = Modifier.weight(1f),
+                    color = Color(0xFFC9D6E2),
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Medium
+                )
+                if (onClick != null) {
+                    Icon(
+                        imageVector = Icons.Rounded.ChevronRight,
+                        contentDescription = null,
+                        tint = color,
+                        modifier = Modifier.size(16.dp)
+                    )
+                }
             }
-            Text(amount?.let(::financeMoney) ?: "—", color = color, fontSize = 22.sp, fontWeight = FontWeight.Bold)
-            Text(detail, color = Color(0xFFC9D6E2), fontSize = 11.sp)
+            Text(
+                text = amount?.let(::financeMoney) ?: "—",
+                color = color,
+                fontSize = 20.sp,
+                fontWeight = FontWeight.Bold
+            )
+            Text(
+                text = detail,
+                color = Color(0xFF90A4AE),
+                fontSize = 11.sp,
+                maxLines = 1
+            )
         }
     }
 }

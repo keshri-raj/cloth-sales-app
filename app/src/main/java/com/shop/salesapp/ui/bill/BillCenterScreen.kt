@@ -25,8 +25,8 @@ import com.shop.salesapp.ui.theme.tr
 @Composable
 fun BillCenterScreen(padding: PaddingValues, onCreateBillOrOrder: () -> Unit, onFindBill: () -> Unit) {
     Column(Modifier.fillMaxSize().padding(padding).padding(horizontal = 18.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
-        Spacer(Modifier.height(14.dp)); Text(tr("Bills", "बिल"), fontSize = 30.sp, fontWeight = FontWeight.Bold, color = Ink)
+        Spacer(Modifier.height(14.dp)); Text(tr("Bills & Orders", "बिल और ऑर्डर"), fontSize = 30.sp, fontWeight = FontWeight.Bold, color = Ink)
         ActionCard(tr("Create bill or order", "बिल या ऑर्डर बनाएँ"), tr("Choose Bill or Order", "बिल या ऑर्डर चुनें"), Icons.AutoMirrored.Rounded.ReceiptLong, ClothActionBlue, Ink, Muted, onCreateBillOrOrder, outline = true)
-        ActionCard(tr("Search bills", "बिल खोजें"), tr("Search by bill number, customer name, or phone", "बिल नंबर, ग्राहक के नाम या फ़ोन से खोजें"), Icons.Rounded.Search, ClothActionBlue, Ink, Muted, onFindBill, outline = true)
+        ActionCard(tr("Search bills & orders", "बिल और ऑर्डर खोजें"), tr("Search by bill/order number, customer name, or phone", "बिल या ऑर्डर नंबर, ग्राहक नाम या फ़ोन से खोजें"), Icons.Rounded.Search, ClothActionBlue, Ink, Muted, onFindBill, outline = true)
     }
 }

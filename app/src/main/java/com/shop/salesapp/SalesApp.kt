@@ -1940,6 +1940,10 @@ internal fun SalesApp(operationScope: CoroutineScope) {
                 )
             }
         ) { insets ->
+            val activeDueBills = remember(bills.size, bills.toList()) { bills.filter { !it.isVoided && it.due > 0 } }
+            val customerDueSum = remember(activeDueBills) { activeDueBills.sumOf { it.due } }
+            val customerDueCount = remember(activeDueBills) { activeDueBills.map { CustomerCache.normalizePhone(it.phone) }.distinct().size }
+
             when (screen) {
                 Screen.Home -> HomeScreen(
                     padding = insets,
@@ -1965,8 +1969,8 @@ internal fun SalesApp(operationScope: CoroutineScope) {
                         navigateTo(Screen.CollectPayment)
                     },
                     onProcurement = if (isAdministrator) ({ navigateTo(Screen.Procurement) }) else null,
-                    customerDue = bills.filter { !it.isVoided && it.due > 0 }.sumOf { it.due },
-                    customerCount = bills.filter { !it.isVoided && it.due > 0 }.map { CustomerCache.normalizePhone(it.phone) }.distinct().size,
+                    customerDue = customerDueSum,
+                    customerCount = customerDueCount,
                     customerDuesLoading = billsLoading,
                     loadFinanceCache = { FinanceStore.load(context) },
                     loadFinanceEntries = {
@@ -1989,8 +1993,8 @@ internal fun SalesApp(operationScope: CoroutineScope) {
                         navigateTo(Screen.CollectPayment)
                     },
                     onPurchase = { navigateTo(Screen.Procurement) },
-                    customerDue = bills.filter { !it.isVoided && it.due > 0 }.sumOf { it.due },
-                    customerCount = bills.filter { !it.isVoided && it.due > 0 }.map { CustomerCache.normalizePhone(it.phone) }.distinct().size,
+                    customerDue = customerDueSum,
+                    customerCount = customerDueCount,
                     customerDuesLoading = billsLoading,
                     loadCache = { FinanceStore.load(context) },
                     loadEntries = {

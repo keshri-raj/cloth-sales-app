@@ -22,6 +22,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -130,6 +132,7 @@ fun BillsScreen(
 ) {
     val searchText = phone.trim()
     val searchDigits = CustomerCache.normalizePhone(searchText)
+    var typeFilter by remember { mutableStateOf("Bills") }
     var statusFilter by remember { mutableStateOf("All") }
     var selectedBillDetails by remember { mutableStateOf<ShopInvoice?>(null) }
     var billToEdit by remember { mutableStateOf<ShopInvoice?>(null) }
@@ -145,39 +148,87 @@ fun BillsScreen(
             it.customerName.contains(searchText, ignoreCase = true) ||
             (searchDigits.isNotBlank() && CustomerCache.normalizePhone(it.phone).contains(searchDigits))
     }
+    val typeFilteredBills = when (typeFilter) {
+        "Orders" -> searchedBills.filter { it.number.startsWith("ORD") }
+        else -> searchedBills.filter { !it.number.startsWith("ORD") }
+    }
     val visibleBills = when (statusFilter) {
-        "Paid" -> searchedBills.filter { !it.isVoided && it.due <= 0 && it.paymentMode != "Gift" }
-        "Gift" -> searchedBills.filter { !it.isVoided && it.paymentMode == "Gift" }
-        "Due" -> searchedBills.filter { !it.isVoided && it.due > 0 }
-        "Cancelled" -> searchedBills.filter { it.isVoided }
-        else -> searchedBills
+        "Paid" -> typeFilteredBills.filter { !it.isVoided && it.due <= 0 && it.paymentMode != "Gift" }
+        "Gift" -> typeFilteredBills.filter { !it.isVoided && it.paymentMode == "Gift" }
+        "Due" -> typeFilteredBills.filter { !it.isVoided && it.due > 0 }
+        "Cancelled" -> typeFilteredBills.filter { it.isVoided }
+        else -> typeFilteredBills
     }
     Column(Modifier.fillMaxSize().padding(padding).padding(horizontal = 18.dp)) {
         Spacer(Modifier.height(14.dp))
-        ScreenHeader(tr("Bills", "बिल"), onBack, onSync, loading, true)
+        ScreenHeader(tr("Bills & Orders", "बिल और ऑर्डर"), onBack, onSync, loading, true)
         OutlinedTextField(
             value = phone,
             onValueChange = onPhone,
             modifier = Modifier.fillMaxWidth(),
             leadingIcon = { Icon(Icons.Rounded.Search, null, tint = Muted) },
-            placeholder = { Text(tr("Search name, phone or bill no.", "नाम, फ़ोन या बिल नंबर खोजें")) },
+            placeholder = { Text(tr("Search name, phone, bill or order no.", "नाम, फ़ोन, बिल या ऑर्डर नंबर खोजें")) },
             singleLine = true,
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Text),
             shape = RoundedCornerShape(16.dp),
             textStyle = androidx.compose.ui.text.TextStyle(fontSize = 17.sp)
         )
-        Spacer(Modifier.height(14.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        Spacer(Modifier.height(12.dp))
+        Surface(
+            modifier = Modifier.fillMaxWidth().height(44.dp),
+            shape = RoundedCornerShape(14.dp),
+            color = Color(0xFFE2E7ED)
+        ) {
+            Row(Modifier.padding(3.dp)) {
+                listOf(
+                    "Bills" to tr("Bills", "बिल"),
+                    "Orders" to tr("Orders", "ऑर्डर")
+                ).forEach { (key, label) ->
+                    val selected = typeFilter == key
+                    Surface(
+                        modifier = Modifier.weight(1f).fillMaxHeight().clickable { typeFilter = key },
+                        shape = RoundedCornerShape(12.dp),
+                        color = if (selected) Color(0xFF1862B5) else Color.Transparent
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Text(
+                                label,
+                                color = if (selected) Color.White else Color(0xFF475569),
+                                fontSize = 14.sp,
+                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
+                            )
+                        }
+                    }
+                }
+            }
+        }
+        Spacer(Modifier.height(10.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
             listOf("All", "Paid", "Due", "Gift", "Cancelled").forEach { filter ->
                 val selected = statusFilter == filter
                 Surface(
-                    modifier = Modifier.weight(1f).height(46.dp).clickable { statusFilter = filter },
-                    shape = RoundedCornerShape(14.dp),
-                    color = if (selected) ClothActionBlue else Color.Transparent,
-                    border = if (selected) null else BorderStroke(1.dp, Color(0xFFB9C1CC))
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(40.dp)
+                        .clickable { statusFilter = filter },
+                    shape = RoundedCornerShape(12.dp),
+                    color = if (selected) Color.Black else Color.Transparent,
+                    border = if (selected) null else BorderStroke(1.dp, Color(0xFFD0D5DD))
                 ) {
-                    Box(Modifier.padding(horizontal = 4.dp), contentAlignment = Alignment.Center) {
-                        Text(tr(filter, when (filter) { "Paid" -> "चुका हुआ"; "Due" -> "बाकी"; "Cancelled" -> "रद्द"; "Gift" -> "उपहार"; else -> "सभी" }), color = Ink, fontSize = 13.sp, fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium)
+                    Box(
+                        modifier = Modifier.padding(horizontal = 2.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = tr(filter, when (filter) { "Paid" -> "चुका हुआ"; "Due" -> "बाकी"; "Cancelled" -> "रद्द"; "Gift" -> "उपहार"; else -> "सभी" }),
+                            color = if (selected) Color.White else Ink,
+                            fontSize = 11.5.sp,
+                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                            maxLines = 1
+                        )
                     }
                 }
             }
@@ -187,7 +238,7 @@ fun BillsScreen(
             verticalAlignment = Alignment.CenterVertically
         ) {
             Column(Modifier.weight(1f)) {
-                Text(tr("Recent bills", "हाल के बिल"), fontSize = 22.sp, fontWeight = FontWeight.Bold, color = Ink)
+                Text(tr("Recent bills & orders", "हाल के बिल और ऑर्डर"), fontSize = 22.sp, fontWeight = FontWeight.Bold, color = Ink)
             }
             Surface(shape = RoundedCornerShape(50), color = Color(0xFFE5F3E7)) {
                 Text(
@@ -283,8 +334,8 @@ fun BillsScreen(
             if (visibleBills.isEmpty() && !loading) {
                 item {
                     Text(
-                        if (bills.isEmpty()) tr("No saved bills yet. Tap Sync bills to load them from Shop.", "अभी कोई बिल सहेजा नहीं गया। Shop से बिल लाने के लिए ‘बिल सिंक करें’ दबाएँ।")
-                        else tr("No saved bill matches your search.", "आपकी खोज से कोई सहेजा हुआ बिल नहीं मिला।"),
+                        if (bills.isEmpty()) tr("No saved bills or orders yet. Tap Sync to load them from Shop.", "अभी कोई बिल या ऑर्डर सहेजा नहीं गया। Shop से लोड करने के लिए ‘सिंक’ दबाएँ।")
+                        else tr("No saved bill or order matches your search.", "आपकी खोज से कोई सहेजा हुआ बिल या ऑर्डर नहीं मिला।"),
                         color = Muted, fontSize = 16.sp, modifier = Modifier.padding(8.dp)
                     )
                 }
