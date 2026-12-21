@@ -32,6 +32,6 @@ fun ProductCenterScreen(padding: PaddingValues, onAddProduct: () -> Unit, onCata
         ActionCard(tr("Add new clothes", "नए कपड़े जोड़ें"), tr("Save cloth details and create its QR", "कपड़े की जानकारी सहेजें और QR बनाएँ"), Icons.Rounded.AddShoppingCart, ClothActionBlue, Ink, Muted, onAddProduct, outline = true)
         ActionCard(tr("Create bill or order", "बिल या ऑर्डर बनाएँ"), tr("Choose Bill or Order", "बिल या ऑर्डर चुनें"), Icons.AutoMirrored.Rounded.ReceiptLong, ClothActionBlue, Ink, Muted, onCreateBillOrOrder, outline = true)
         if (onProcurement != null) ActionCard(tr("Procurement", "खरीद"), tr("Supplier purchases and inventory batches", "आपूर्तिकर्ता की खरीद और स्टॉक बैच"), Icons.Rounded.AddShoppingCart, ClothActionBlue, Ink, Muted, onProcurement, outline = true)
-        ActionCard(tr("Cloth catalogue", "कपड़ों का कैटलॉग"), tr("Search, scan, and view cloth QR codes", "कपड़े खोजें, स्कैन करें और QR देखें"), Icons.Rounded.Storefront, ClothActionBlue, Ink, Muted, onCatalog, outline = true)
+        ActionCard(tr("Catalogue", "कैटलॉग"), tr("Search, scan, and view cloth QR codes", "कपड़े खोजें, स्कैन करें और QR देखें"), Icons.Rounded.Storefront, ClothActionBlue, Ink, Muted, onCatalog, outline = true)
     }
 }

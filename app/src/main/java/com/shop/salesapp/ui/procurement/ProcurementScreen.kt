@@ -238,7 +238,7 @@ internal fun ProcurementScreen(
         BackHandler { closePicker() }
         Column(Modifier.fillMaxSize().padding(padding).padding(horizontal = 16.dp)) {
             Spacer(Modifier.height(10.dp))
-            ScreenHeader(tr("Cloth catalogue", "कपड़ों का कैटलॉग"), onBack = { closePicker() })
+            ScreenHeader(tr("Catalogue", "कैटलॉग"), onBack = { closePicker() })
             OutlinedTextField(itemQuery, { itemQuery = it }, Modifier.fillMaxWidth(), label = { Text(tr("Name, variant or SKU", "नाम, वेरिएंट या SKU")) },
                 trailingIcon = { IconButton(onClick = { onScan { itemQuery = it } }) { Icon(Icons.Rounded.QrCode2, tr("Scan SKU", "SKU स्कैन करें")) } }, singleLine = true)
             Row(

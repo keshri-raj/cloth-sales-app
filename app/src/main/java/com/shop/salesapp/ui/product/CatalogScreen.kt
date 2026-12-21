@@ -215,7 +215,7 @@ fun CatalogScreen(
 
     Column(Modifier.fillMaxSize().padding(padding).padding(horizontal = 16.dp)) {
         Spacer(Modifier.height(10.dp))
-        ScreenHeader(tr("Cloth catalogue", "कपड़ों का कैटलॉग"), onBack, onSync, syncing, live, onShare = onShareCatalog)
+        ScreenHeader(tr("Catalogue", "कैटलॉग"), onBack, onSync, syncing, live, onShare = onShareCatalog)
         Spacer(Modifier.height(8.dp))
         OutlinedTextField(
             value = query,

@@ -63,7 +63,7 @@ internal fun LoginScreen(
                     textAlign = TextAlign.Center
                 )
                 Text(
-                    tr("Sign in to access bills, customers, and the cloth catalogue.", "बिल, ग्राहक और कपड़ों का कैटलॉग देखने के लिए साइन इन करें।"),
+                    tr("Sign in to access bills, customers, and the catalogue.", "बिल, ग्राहक और कैटलॉग देखने के लिए साइन इन करें।"),
                     color = Muted,
                     fontSize = 15.sp,
                     textAlign = TextAlign.Center

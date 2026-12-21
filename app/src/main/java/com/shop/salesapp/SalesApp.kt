@@ -1775,7 +1775,7 @@ internal fun SalesApp(operationScope: CoroutineScope) {
                     context = context,
                     pdf = pdf,
                     chooserTitle = "Share Avani Suto catalogue",
-                    subject = "Avani Suto Cloth Catalogue",
+                    subject = "Avani Suto Catalogue",
                     text = "Explore the available Avani Suto collection and customer prices."
                 )
             } catch (error: CancellationException) {
