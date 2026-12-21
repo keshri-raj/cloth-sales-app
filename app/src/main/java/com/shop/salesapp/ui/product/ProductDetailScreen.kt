@@ -173,7 +173,7 @@ fun ProductDetailScreen(
             Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
                 Text(product.name, color = Ink, fontSize = 23.sp, fontWeight = FontWeight.Bold)
                 if (product.sizeVariant.isNotBlank()) Text(product.sizeVariant, color = Muted, fontSize = 16.sp)
-                if (product.category.isNotBlank()) Text(product.category, color = Muted, fontSize = 16.sp)
+                if (product.category.isNotBlank()) Text(com.shop.salesapp.ui.theme.englishCategory(product.category), color = Muted, fontSize = 16.sp)
             }
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 Surface(Modifier.weight(1f), shape = RoundedCornerShape(14.dp), color = Color.White, border = BorderStroke(1.dp, Color(0xFFE1E8E7))) {

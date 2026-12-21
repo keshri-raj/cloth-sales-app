@@ -130,8 +130,9 @@ object InvoicePdfGenerator {
                 } else if (item.requiresMeasuredQuantity() && item.measureQuantity > 0) {
                     variantDetails += "Size: ${formatQuantity(item.measureQuantity)} ${unitShort(item.priceUnit())}"
                 }
-                if (item.category.isNotBlank()) {
-                    variantDetails += "Category: ${item.category}"
+                val catText = com.shop.salesapp.ui.theme.englishCategory(item.category)
+                if (catText.isNotBlank()) {
+                    variantDetails += "Category: $catText"
                 }
                 if (item.sku.isNotBlank()) {
                     variantDetails += "SKU: ${item.sku}"

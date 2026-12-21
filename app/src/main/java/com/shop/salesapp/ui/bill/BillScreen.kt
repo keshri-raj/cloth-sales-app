@@ -2148,7 +2148,7 @@ fun BillScreen(
                     Text(product.name, color = Ink, fontSize = 20.sp, fontWeight = FontWeight.Bold)
                     Divider(color = Color(0xFFDDE5E4))
                     DetailLine(tr("Cloth ID", "कपड़े की आईडी"), product.sku)
-                    DetailLine(tr("Category", "श्रेणी"), product.category)
+                    DetailLine(tr("Category", "श्रेणी"), com.shop.salesapp.ui.theme.englishCategory(product.category))
                     val priceUnit = product.quantityUnit()
                     DetailLine(tr(unitPriceEnglish(priceUnit), unitPriceHindi(priceUnit)), "₹${product.price}${if (priceUnit == "PIECE") "" else "/${unitShort(priceUnit)}"}")
                     DetailLine(tr("In this bill", "इस बिल में मात्रा"), formatQuantity(quantityInBill) + " ${tr(unitEnglish(product.quantityUnit()), unitHindi(product.quantityUnit()))}")

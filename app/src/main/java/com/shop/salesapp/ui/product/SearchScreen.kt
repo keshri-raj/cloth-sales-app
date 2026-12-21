@@ -205,7 +205,7 @@ fun SearchScreen(
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     BillClothThumbnail(product, imageLoader, Modifier.fillMaxWidth().height(190.dp))
-                    if (product.category.isNotBlank()) DetailLine(tr("Category", "श्रेणी"), product.category)
+                    if (product.category.isNotBlank()) DetailLine(tr("Category", "श्रेणी"), com.shop.salesapp.ui.theme.englishCategory(product.category))
                     DetailLine(tr("Cloth ID", "कपड़े की आईडी"), product.sku)
                     DetailLine(
                         tr("Price", "कीमत"),
@@ -355,7 +355,7 @@ fun ProductCard(product: Product, live: Boolean, orderMode: Boolean, onAdd: () -
                     Text(product.name, fontSize = 19.sp, fontWeight = FontWeight.Bold, color = Ink)
                     if (product.sizeVariant.isNotBlank()) Text(product.sizeVariant, fontSize = 14.sp, color = Muted)
                     Spacer(Modifier.height(4.dp))
-                    Text("${product.sku} · ${product.category}", fontSize = 14.sp, color = Muted)
+                    Text("${product.sku} · ${com.shop.salesapp.ui.theme.englishCategory(product.category)}", fontSize = 14.sp, color = Muted)
                     Spacer(Modifier.height(10.dp))
                     Text("₹${product.price}${if (product.priceUnit() != "PIECE") "/${unitShort(product.priceUnit())}" else ""}", fontSize = 23.sp, fontWeight = FontWeight.Bold, color = Teal)
                     val stockText = "${formatQuantity(product.stock)}${if (product.quantityUnit() == "PIECE") "" else " ${unitShort(product.quantityUnit())}"}"

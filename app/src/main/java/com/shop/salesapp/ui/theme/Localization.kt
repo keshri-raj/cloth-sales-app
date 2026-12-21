@@ -6,6 +6,14 @@ import androidx.compose.runtime.Composable
 @Composable
 fun tr(english: String, hindi: String): String = if (salesAppHindi.value) hindi else english
 
+fun englishCategory(category: String): String {
+    val trimmed = category.trim()
+    if (trimmed.contains("·")) {
+        return trimmed.substringBefore("·").trim()
+    }
+    return trimmed
+}
+
 fun localizedAppMessage(message: String, hindi: Boolean): String {
     if (!hindi) return message
     val translations = mapOf(
@@ -138,35 +146,35 @@ fun localizedAppMessage(message: String, hindi: Boolean): String {
 }
 
 val clothCategories = listOf(
-    "Innerwear · बनियान / अंडरवियर",
-    "Socks & Handkerchiefs · मोज़े / रुमाल",
-    "Nightwear & Home Wear · नाइटी / घर के कपड़े",
-    "Dhoti, Lungi & Gamchha · धोती / लुंगी / गमछा",
-    "Blankets & Razais · कंबल / रज़ाई",
-    "Shawls, Loi & Stoles · शॉल / लोई / स्टोल",
-    "Thermals · थर्मल",
-    "Sweaters & Jackets · स्वेटर / जैकेट",
-    "Winter Accessories · टोपी / मफलर / दस्ताने",
-    "Sarees · साड़ियाँ",
-    "Shirting · शर्टिंग",
-    "Suiting · सूटिंग",
-    "Blouses & Petticoats · ब्लाउज़ / पेटीकोट",
-    "Suit Materials & Dupattas · सूट का कपड़ा / दुपट्टा",
-    "Women’s Readymade · लेडीज़ रेडीमेड",
-    "Wedding & Party Wear · शादी / पार्टी के कपड़े",
-    "Men’s Readymade · जेंट्स रेडीमेड",
-    "Men’s Ethnic Wear · kurta / पायजामा",
-    "Kids’ Clothing · बच्चों के कपड़े",
-    "Baby Wear & Cloth Essentials · नवजात बच्चों का सामान",
-    "School Uniforms · स्कूल ड्रेस",
-    "Bedsheets & Bed Covers · चादर / बेडशीट",
-    "Pillows & Toshaks · तकिया / तोशक",
-    "Mosquito Nets · मच्छरदानी",
-    "Towels · तौलिया",
-    "Curtains & Furnishing Covers · पर्दा / कवर",
-    "Mats & Floor Textiles · दरी / पायदान",
-    "Loose Fabric · मीटर वाला कपड़ा",
-    "Tailoring Supplies · सिलाई का सामान",
-    "Puja & Ceremony Cloth · पूजा का कपड़ा",
-    "Stitching & Alterations · सिलाई / फिटिंग"
-).sortedBy { it.substringBefore(" ·").trim().lowercase() }
+    "Innerwear",
+    "Socks & Handkerchiefs",
+    "Nightwear & Home Wear",
+    "Dhoti, Lungi & Gamchha",
+    "Blankets & Razais",
+    "Shawls, Loi & Stoles",
+    "Thermals",
+    "Sweaters & Jackets",
+    "Winter Accessories",
+    "Sarees",
+    "Shirting",
+    "Suiting",
+    "Blouses & Petticoats",
+    "Suit Materials & Dupattas",
+    "Women's Readymade",
+    "Wedding & Party Wear",
+    "Men's Readymade",
+    "Men's Ethnic Wear",
+    "Kids' Clothing",
+    "Baby Wear & Cloth Essentials",
+    "School Uniforms",
+    "Bedsheets & Bed Covers",
+    "Pillows & Toshaks",
+    "Mosquito Nets",
+    "Towels",
+    "Curtains & Furnishing Covers",
+    "Mats & Floor Textiles",
+    "Loose Fabric",
+    "Tailoring Supplies",
+    "Puja & Ceremony Cloth",
+    "Stitching & Alterations"
+).sortedBy { it.lowercase() }

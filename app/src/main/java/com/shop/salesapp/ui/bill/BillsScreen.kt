@@ -348,7 +348,7 @@ fun BillsScreen(
                                             }
                                         }
                                     }
-                                    Text("${line.sku} · ${line.category}", color = Muted, fontSize = 13.sp)
+                                    Text("${line.sku} · ${com.shop.salesapp.ui.theme.englishCategory(line.category)}", color = Muted, fontSize = 13.sp)
                                     val unit = line.quantityUnit()
                                     val measured = line.requiresMeasuredQuantity()
                                     val priceUnit = line.priceUnit()
