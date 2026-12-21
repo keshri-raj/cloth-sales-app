@@ -14,7 +14,7 @@ import java.io.ByteArrayOutputStream
 import java.text.NumberFormat
 import java.util.Locale
 
-/** Builds a standard Tax Invoice / Gift Bill PDF following industry-standard invoice structures. */
+/** Builds a standard Tax Invoice / Gift Bill PDF following industry-standard invoice structures with full variant details. */
 object InvoicePdfGenerator {
     private const val PAGE_WIDTH = 595
     private const val PAGE_HEIGHT = 842
@@ -118,40 +118,56 @@ object InvoicePdfGenerator {
             bill.items.forEachIndexed { itemIndex, item ->
                 totalQuantityCount += item.quantity
                 val name = item.name.ifBlank { item.sku }
-                val lines = wrap(name, 32).take(2)
-                val rowHeight = if (item.sku.isNotBlank()) 42f else 36f
+                val nameLines = wrap(name, 30).take(2)
+
+                val variantDetails = mutableListOf<String>()
+                if (item.requiresMeasuredQuantity() && item.measureQuantity > 0) {
+                    variantDetails += "Variant: ${formatQuantity(item.measureQuantity)} ${unitShort(item.priceUnit())}"
+                }
+                if (item.category.isNotBlank()) {
+                    variantDetails += "Category: ${item.category}"
+                }
+                if (item.sku.isNotBlank()) {
+                    variantDetails += "SKU: ${item.sku}"
+                }
+                val variantSubtext = variantDetails.joinToString("  ·  ")
+
+                val rowHeight = if (variantSubtext.isNotBlank()) (24f + nameLines.size * 11f) else (18f + nameLines.size * 11f)
                 if (y + rowHeight > PAGE_HEIGHT - 68f) {
                     finishPage()
                     startPage()
                 }
+
                 val c = canvas!!
-                val centeredBaseline = y + rowHeight / 2f + 2.5f
-                val nameStartBaseline = centeredBaseline - (lines.size - 1) * 5.5f
+                val topY = y + 4f
 
-                // Row content
-                drawText(c, (itemIndex + 1).toString(), LEFT + 8f, centeredBaseline, 8.5f, muted)
-                lines.forEachIndexed { index, text ->
-                    drawText(c, text, LEFT + 28f, nameStartBaseline + index * 11.5f, 8.5f, navy, bold = true)
+                // Row Number
+                drawText(c, (itemIndex + 1).toString(), LEFT + 8f, topY + 10f, 8.5f, muted)
+
+                // Product Description & Variant
+                var nameY = topY + 10f
+                nameLines.forEach { lineText ->
+                    drawText(c, lineText, LEFT + 28f, nameY, 8.5f, navy, bold = true)
+                    nameY += 11.5f
                 }
-                if (item.sku.isNotBlank()) {
-                    drawText(c, "SKU: ${item.sku}", LEFT + 28f, nameStartBaseline + lines.size * 11.5f, 7.5f, muted)
+                if (variantSubtext.isNotBlank()) {
+                    drawText(c, variantSubtext, LEFT + 28f, nameY + 1f, 7.5f, muted)
                 }
 
-                val quantityLabel = if (item.requiresMeasuredQuantity() && item.measureQuantity > 0) {
-                    "${formatQuantity(item.quantity)} ${unitShort(item.quantityUnit())}\n(${formatQuantity(item.measureQuantity)} ${unitShort(item.priceUnit())})"
-                } else {
-                    "${formatQuantity(item.quantity)} ${unitShort(item.quantityUnit())}"
-                }
-                drawText(c, quantityLabel, 280f, centeredBaseline, 8.5f, muted, align = Paint.Align.RIGHT)
-                drawText(c, money(item.unitPrice), 350f, centeredBaseline, 8.5f, muted, align = Paint.Align.RIGHT)
-                drawText(c, if (item.discount > 0) money(item.discount) else "0.00", 415f, centeredBaseline, 8.5f, muted, align = Paint.Align.RIGHT)
+                // Quantity
+                val quantityLabel = "${formatQuantity(item.quantity)} ${unitShort(item.quantityUnit())}"
+                drawText(c, quantityLabel, 280f, topY + 10f, 8.5f, muted, align = Paint.Align.RIGHT)
+
+                // Rates & Amounts
+                drawText(c, money(item.unitPrice), 350f, topY + 10f, 8.5f, muted, align = Paint.Align.RIGHT)
+                drawText(c, if (item.discount > 0) money(item.discount) else "0.00", 415f, topY + 10f, 8.5f, muted, align = Paint.Align.RIGHT)
 
                 val taxableVal = (item.lineTotal).coerceAtLeast(0)
-                drawText(c, money(taxableVal), 480f, centeredBaseline, 8.5f, muted, align = Paint.Align.RIGHT)
-                drawText(c, money(item.lineTotal), RIGHT - 6f, centeredBaseline, 8.5f, navy, bold = true, align = Paint.Align.RIGHT)
+                drawText(c, money(taxableVal), 480f, topY + 10f, 8.5f, muted, align = Paint.Align.RIGHT)
+                drawText(c, money(item.lineTotal), RIGHT - 6f, topY + 10f, 8.5f, navy, bold = true, align = Paint.Align.RIGHT)
 
                 y += rowHeight
-                drawRule(c, y - 4f)
+                drawRule(c, y - 2f)
             }
 
             // Summary Block Height Check
