@@ -1,6 +1,9 @@
 package com.shop.salesapp.ui.finance
 
-import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.background
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -8,6 +11,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AccountBalanceWallet
@@ -22,6 +26,8 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
@@ -47,12 +53,12 @@ import java.util.UUID
 private val IncomeGreen = Color(0xFF0B6B63)
 private val FinanceNavy = Color(0xFF0F2942)
 private val ActionMint = Color(0xFFCFEDE8)
-private val FinanceBorder = Color(0xFFD3DDE2)
 private val ExpenseRed = Color(0xFFB3261E)
 
 private fun financeMoney(amount: Double): String =
     "₹" + NumberFormat.getNumberInstance(Locale("en", "IN")).apply { maximumFractionDigits = 2; minimumFractionDigits = 0 }.format(BigDecimal.valueOf(amount).setScale(2, RoundingMode.HALF_UP))
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 internal fun FinanceScreen(
     padding: PaddingValues,
@@ -113,7 +119,18 @@ internal fun FinanceScreen(
             contentPadding = PaddingValues(top = 6.dp, bottom = 16.dp)) {
             if (!showAll) {
                 item {
-                    RecordedFundsCard(totals)
+                    CombinedFinanceDashboardCard(
+                        totals = totals,
+                        period = period,
+                        periodTotals = periodTotals,
+                        onPeriod = { period = it },
+                        customerDue = customerDue.takeUnless { customerDuesLoading && customerCount == 0 },
+                        customerCount = customerCount,
+                        customerDuesLoading = customerDuesLoading,
+                        outstandingCount = outstanding.size,
+                        onReceivables = onKhata,
+                        onPayables = { filter = "DUE"; showAll = true }
+                    )
                 }
                 item {
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
@@ -121,31 +138,6 @@ internal fun FinanceScreen(
                         FinanceAction(tr("Deposit", "जमा"), Icons.Rounded.Add, { editor = "DEPOSIT" }, Modifier.weight(1f))
                         FinanceAction(tr("Expense", "खर्च"), Icons.Rounded.ArrowUpward, { editor = "EXPENSE" }, Modifier.weight(1f))
                         FinanceAction(tr("Transfer", "ट्रांसफर"), Icons.Rounded.SwapHoriz, { editor = "TRANSFER" }, Modifier.weight(1f))
-                    }
-                }
-                item {
-                    Surface(shape = RoundedCornerShape(20.dp), color = MaterialTheme.colorScheme.surface, border = BorderStroke(1.dp, FinanceBorder)) {
-                        Column(Modifier.fillMaxWidth().padding(12.dp)) {
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                listOf("Today", "Week", "Month").forEach { value ->
-                                    FilterChip(selected = period == value, onClick = { period = value }, label = { Text(value) },
-                                        colors = FilterChipDefaults.filterChipColors(selectedContainerColor = ActionMint, selectedLabelColor = FinanceNavy))
-                                }
-                            }
-                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(7.dp)) {
-                                PeriodMetric(tr("Money in", "आमदनी"), periodTotals.deposits, IncomeGreen, Modifier.weight(1f))
-                                PeriodMetric(tr("Money out", "खर्च"), periodTotals.paidExpenses, ExpenseRed, Modifier.weight(1f))
-                                PeriodMetric(tr("Net", "शेष"), periodTotals.balance, Ink, Modifier.weight(1f))
-                            }
-                        }
-                    }
-                }
-                item {
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        AccountCard(tr("You'll get", "लेना है"), customerDue.toDouble(), if (customerDuesLoading) tr("Syncing dues…", "बकाया सिंक…") else tr("$customerCount customers", "$customerCount ग्राहक"),
-                            IncomeGreen, onKhata, Modifier.weight(1f))
-                        AccountCard(tr("You'll give", "देना है"), totals.due, tr("${outstanding.size} unpaid entries", "${outstanding.size} बकाया"),
-                            ExpenseRed, { filter = "DUE"; showAll = true }, Modifier.weight(1f))
                     }
                 }
                 item {
@@ -190,43 +182,218 @@ internal fun FinanceScreen(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
-internal fun RecordedFundsCard(totals: FinanceTotals?) {
-    Surface(Modifier.fillMaxWidth(), shape = RoundedCornerShape(26.dp), color = FinanceNavy) {
-        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text(tr("Recorded funds", "दर्ज राशि"), color = Color(0xFFC9D6E2), fontSize = 14.sp)
-            Text(totals?.balance?.let(::financeMoney) ?: "—", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 32.sp)
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                BalanceMetric(tr("Cash", "नकद"), totals?.cash, Modifier.weight(1f))
-                BalanceMetric(tr("Bank", "बैंक"), totals?.bank, Modifier.weight(1f))
+internal fun CombinedFinanceDashboardCard(
+    totals: FinanceTotals,
+    period: String,
+    periodTotals: FinanceTotals,
+    onPeriod: (String) -> Unit,
+    customerDue: Int?,
+    customerCount: Int,
+    customerDuesLoading: Boolean,
+    outstandingCount: Int,
+    onReceivables: () -> Unit,
+    onPayables: () -> Unit
+) {
+    val dashboardPager = rememberPagerState(pageCount = { 3 })
+    val dashboardScope = rememberCoroutineScope()
+    val titles = listOf(
+        tr("Recorded funds", "दर्ज राशि"),
+        tr("Cash flow", "नकद प्रवाह"),
+        tr("Outstanding balances", "बकाया राशि")
+    )
+
+    Surface(
+        modifier = Modifier.fillMaxWidth().heightIn(min = 175.dp),
+        shape = RoundedCornerShape(26.dp),
+        color = FinanceNavy
+    ) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = titles[dashboardPager.currentPage],
+                    color = Color(0xFFC9D6E2),
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    titles.forEachIndexed { page, label ->
+                        Box(
+                            modifier = Modifier
+                                .size(height = 14.dp, width = if (dashboardPager.currentPage == page) 20.dp else 14.dp)
+                                .clickable {
+                                    dashboardScope.launch { dashboardPager.animateScrollToPage(page) }
+                                }
+                                .semantics { contentDescription = label },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(
+                                        width = if (dashboardPager.currentPage == page) 12.dp else 6.dp,
+                                        height = 6.dp
+                                    )
+                                    .background(
+                                        if (dashboardPager.currentPage == page) ActionMint else Color.White.copy(alpha = 0.35f),
+                                        CircleShape
+                                    )
+                            )
+                        }
+                    }
+                }
             }
-            if (totals != null && totals.unallocated != 0.0) Text(tr("Unallocated", "अनिर्धारित") + "  " + financeMoney(totals.unallocated),
+
+            HorizontalPager(
+                state = dashboardPager,
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.Top,
+                pageSpacing = 12.dp
+            ) { page ->
+                when (page) {
+                    0 -> RecordedFundsContent(totals)
+                    1 -> FinanceCashFlowContent(period, periodTotals, onPeriod)
+                    else -> OutstandingFundsContent(
+                        customerDue = customerDue,
+                        payableDue = totals.due,
+                        customerCount = customerCount,
+                        customerDuesLoading = customerDuesLoading,
+                        payableDetail = tr("$outstandingCount unpaid entries", "$outstandingCount बकाया"),
+                        onReceivables = onReceivables,
+                        onPayables = onPayables
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun RecordedFundsContent(totals: FinanceTotals?) {
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text(totals?.balance?.let(::financeMoney) ?: "—", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 32.sp)
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            BalanceMetric(tr("Cash", "नकद"), totals?.cash, Modifier.weight(1f))
+            BalanceMetric(tr("Bank", "बैंक"), totals?.bank, Modifier.weight(1f))
+        }
+        if (totals != null && totals.unallocated != 0.0) {
+            Text(tr("Unallocated", "अनिर्धारित") + "  " + financeMoney(totals.unallocated),
                 color = Color(0xFFC9D6E2), fontSize = 13.sp)
         }
     }
 }
 
 @Composable
-internal fun OutstandingFundsCard(customerDue: Int?, payableDue: Double?, customerCount: Int, customerDuesLoading: Boolean) {
-    Surface(Modifier.fillMaxWidth().heightIn(min = 170.dp), shape = RoundedCornerShape(26.dp), color = FinanceNavy) {
-        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text(tr("Outstanding balances", "बकाया राशि"), color = Color(0xFFC9D6E2), fontSize = 14.sp)
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                OutstandingMetric(tr("To collect", "लेना है"), customerDue?.toDouble(),
-                    if (customerDuesLoading) tr("Syncing…", "सिंक…") else tr("$customerCount customers", "$customerCount ग्राहक"),
-                    Color(0xFFB3F2DD), Modifier.weight(1f))
-                OutstandingMetric(tr("To give", "देना है"), payableDue, tr("Unpaid expenses", "बकाया खर्च"),
-                    Color(0xFFFFC0B8), Modifier.weight(1f))
+private fun FinanceCashFlowContent(period: String, totals: FinanceTotals, onPeriod: (String) -> Unit) {
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            listOf("Today" to tr("Today", "आज"), "Week" to tr("Week", "सप्ताह"), "Month" to tr("Month", "महीना")).forEach { (key, label) ->
+                FilterChip(
+                    selected = period == key,
+                    onClick = { onPeriod(key) },
+                    label = { Text(label) },
+                    colors = FilterChipDefaults.filterChipColors(
+                        containerColor = Color.White.copy(alpha = .12f), labelColor = Color.White,
+                        selectedContainerColor = ActionMint, selectedLabelColor = FinanceNavy),
+                    border = null,
+                    modifier = Modifier.weight(1f)
+                )
             }
+        }
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            PeriodMetric(tr("Money in", "आमदनी"), totals.deposits, Color(0xFFB3F2DD), Modifier.weight(1f))
+            PeriodMetric(tr("Money out", "खर्च"), totals.paidExpenses, Color(0xFFFFC0B8), Modifier.weight(1f))
+            PeriodMetric(tr("Net", "शेष"), totals.balance, Color.White, Modifier.weight(1f))
         }
     }
 }
 
 @Composable
-private fun OutstandingMetric(label: String, amount: Double?, detail: String, color: Color, modifier: Modifier) {
-    Surface(modifier, shape = RoundedCornerShape(14.dp), color = Color.White.copy(alpha = .12f)) {
+private fun OutstandingFundsContent(
+    customerDue: Int?,
+    payableDue: Double?,
+    customerCount: Int,
+    customerDuesLoading: Boolean,
+    payableDetail: String,
+    onReceivables: (() -> Unit)?,
+    onPayables: (() -> Unit)?
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            OutstandingMetric(
+                if (onReceivables != null) tr("You’ll get", "लेना है") else tr("To collect", "लेना है"),
+                customerDue?.toDouble(),
+                if (customerDuesLoading) tr("Syncing…", "सिंक…") else tr("$customerCount customers", "$customerCount ग्राहक"),
+                Color(0xFFB3F2DD),
+                Modifier.weight(1f),
+                onReceivables
+            )
+            OutstandingMetric(
+                if (onPayables != null) tr("You’ll give", "देना है") else tr("To give", "देना है"),
+                payableDue,
+                payableDetail,
+                Color(0xFFFFC0B8),
+                Modifier.weight(1f),
+                onPayables
+            )
+        }
+    }
+}
+
+@Composable
+internal fun RecordedFundsCard(totals: FinanceTotals?) {
+    Surface(Modifier.fillMaxWidth().heightIn(min = 175.dp), shape = RoundedCornerShape(26.dp), color = FinanceNavy) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text(tr("Recorded funds", "दर्ज राशि"), color = Color(0xFFC9D6E2), fontSize = 14.sp)
+            RecordedFundsContent(totals)
+        }
+    }
+}
+
+@Composable
+internal fun OutstandingFundsCard(
+    customerDue: Int?,
+    payableDue: Double?,
+    customerCount: Int,
+    customerDuesLoading: Boolean,
+    payableDetail: String = tr("Unpaid expenses", "बकाया खर्च"),
+    onReceivables: (() -> Unit)? = null,
+    onPayables: (() -> Unit)? = null
+) {
+    Surface(Modifier.fillMaxWidth().heightIn(min = 175.dp), shape = RoundedCornerShape(26.dp), color = FinanceNavy) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text(tr("Outstanding balances", "बकाया राशि"), color = Color(0xFFC9D6E2), fontSize = 14.sp)
+            OutstandingFundsContent(
+                customerDue = customerDue,
+                payableDue = payableDue,
+                customerCount = customerCount,
+                customerDuesLoading = customerDuesLoading,
+                payableDetail = payableDetail,
+                onReceivables = onReceivables,
+                onPayables = onPayables
+            )
+        }
+    }
+}
+
+@Composable
+private fun OutstandingMetric(label: String, amount: Double?, detail: String, color: Color, modifier: Modifier, onClick: (() -> Unit)?) {
+    Surface(modifier.then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier), shape = RoundedCornerShape(14.dp), color = Color.White.copy(alpha = .12f)) {
         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text(label, color = Color(0xFFC9D6E2), fontSize = 13.sp)
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text(label, Modifier.weight(1f), color = Color(0xFFC9D6E2), fontSize = 13.sp)
+                if (onClick != null) Icon(Icons.Rounded.ChevronRight, contentDescription = null, tint = color, modifier = Modifier.size(16.dp))
+            }
             Text(amount?.let(::financeMoney) ?: "—", color = color, fontSize = 22.sp, fontWeight = FontWeight.Bold)
             Text(detail, color = Color(0xFFC9D6E2), fontSize = 11.sp)
         }
@@ -256,24 +423,9 @@ private fun FinanceAction(label: String, icon: ImageVector, onClick: () -> Unit,
 
 @Composable
 private fun PeriodMetric(label: String, amount: Double, color: Color, modifier: Modifier) {
-    Column(modifier) {
-        Text(label, color = Muted, fontSize = 12.sp)
+    Column(modifier, verticalArrangement = Arrangement.spacedBy(3.dp)) {
+        Text(label, color = Color(0xFFC9D6E2), fontSize = 12.sp)
         Text(financeMoney(amount), color = color, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
-    }
-}
-
-@Composable
-private fun AccountCard(label: String, amount: Double, detail: String, color: Color, onClick: () -> Unit, modifier: Modifier) {
-    Surface(onClick = onClick, modifier = modifier, shape = RoundedCornerShape(20.dp),
-        color = MaterialTheme.colorScheme.surface, border = BorderStroke(1.dp, FinanceBorder)) {
-        Column(Modifier.padding(13.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(label, Modifier.weight(1f), color = Muted, fontSize = 13.sp)
-                Icon(Icons.Rounded.ChevronRight, null, tint = color, modifier = Modifier.size(18.dp))
-            }
-            Text(financeMoney(amount), color = color, fontSize = 22.sp, fontWeight = FontWeight.Bold)
-            Text(detail, color = Muted, fontSize = 12.sp)
-        }
     }
 }
 
