@@ -719,7 +719,7 @@ fun BillScreen(
                     discountValue.isNotBlank() || miscellaneousExtraValue.isNotBlank() || creditAmountReceived != "0" || creditPaymentMethod.isNotBlank()
                 ),
                 premiumActive = billWideAtCost,
-                premiumEnabled = !giftMode && (canSellAllAtCost || billWideAtCost),
+                premiumEnabled = !saving && (canSellAllAtCost || billWideAtCost),
                 onPremiumClick = if (orderMode) null else ({
                     if (billWideAtCost) onSellAllAtCost(false) else showPremiumConfirmation = true
                 })
@@ -1559,6 +1559,7 @@ fun BillScreen(
             confirmButton = {
                 TextButton(onClick = {
                     showPremiumConfirmation = false
+                    if (giftMode) onGiftChange("", "")
                     onSellAllAtCost(true)
                     showPremiumCelebration = true
                 }) { Text(tr("Continue", "जारी रखें"), color = Teal) }
