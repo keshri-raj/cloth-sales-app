@@ -14,18 +14,18 @@ import java.io.ByteArrayOutputStream
 import java.text.NumberFormat
 import java.util.Locale
 
-/** Builds a clean, print-friendly invoice PDF from a bill saved on this phone. */
+/** Builds a standard Tax Invoice / Gift Bill PDF following industry-standard invoice structures. */
 object InvoicePdfGenerator {
     private const val PAGE_WIDTH = 595
     private const val PAGE_HEIGHT = 842
-    private const val LEFT = 38f
-    private const val RIGHT = PAGE_WIDTH - 38f
+    private const val LEFT = 32f
+    private const val RIGHT = PAGE_WIDTH - 32f
     private val navy = 0xFF102F50.toInt()
     private val muted = 0xFF586574.toInt()
-    private val line = 0xFFD4DCE3.toInt()
-    private val paleBlue = 0xFFEAF2F8.toInt()
-    private val orange = 0xFFB85B12.toInt()
-    private val green = 0xFF26734D.toInt()
+    private val line = 0xFFD8E1E2.toInt()
+    private val paleBlue = 0xFFF0F4F8.toInt()
+    private val orange = 0xFFC62828.toInt()
+    private val green = 0xFF2E7D32.toInt()
     private val paper = 0xFFFFFFFF.toInt()
 
     fun create(bill: ShopInvoice): ByteArray {
@@ -45,44 +45,68 @@ object InvoicePdfGenerator {
             page = document.startPage(PdfDocument.PageInfo.Builder(PAGE_WIDTH, PAGE_HEIGHT, pageNumber).create())
             canvas = page!!.canvas
             canvas!!.drawColor(paper)
-            if (pageNumber == 1) {
-                drawText(canvas!!, "AVANI SUTO", LEFT, 48f, 22f, navy, bold = true)
-                drawText(canvas!!, "CLOTHING & TEXTILES", LEFT, 65f, 8f, muted, bold = true)
-                drawText(canvas!!, "Main Road, Ward No 11 · Simri Bakhtiarpur", LEFT, 81f, 9f, muted)
-                drawText(canvas!!, "Saharsa · Bihar · 852127", LEFT, 95f, 9f, muted)
-                val box = RectF(399f, 28f, RIGHT, 101f)
-                canvas!!.drawRoundRect(box, 8f, 8f, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = paleBlue })
-                drawText(canvas!!, if (gift) "GIFT BILL" else "INVOICE", 414f, 51f, 14f, navy, bold = true)
-                drawText(canvas!!, "Bill no.", 414f, 70f, 8f, muted, bold = true)
-                drawText(canvas!!, bill.number.takeLast(22), RIGHT - 12f, 70f, 9f, navy, bold = true, align = Paint.Align.RIGHT)
-                drawText(canvas!!, "Date  ${bill.date}", 414f, 89f, 9f, muted)
-                drawRule(canvas!!, 116f)
 
-                drawText(canvas!!, if (gift) "RECIPIENT" else "BILL TO", LEFT, 139f, 8f, muted, bold = true)
-                drawText(canvas!!, bill.customerName.ifBlank { "Customer" }, LEFT, 160f, 14f, navy, bold = true)
-                if (bill.phone.isNotBlank()) drawText(canvas!!, bill.phone, LEFT, 177f, 10f, muted)
-                drawText(canvas!!, if (gift) "COMPLIMENTARY GIFT" else "PAYMENT", 373f, 139f, 8f, muted, bold = true)
-                drawText(canvas!!, bill.paymentMode, 373f, 160f, 11f, navy, bold = true)
-                drawText(canvas!!, if (gift) "Amount payable  ${money(0)}" else if (bill.due > 0) "Balance due  ${money(bill.due)}" else "Paid in full", 373f, 177f, 10f, if (bill.due > 0) orange else green, bold = true)
+            if (pageNumber == 1) {
+                // Header Title
+                drawText(canvas!!, if (gift) "Bill of Supply" else "Tax Invoice", LEFT, 42f, 20f, navy, bold = true)
+
+                // Top Right Invoice Metadata Box
+                val metaBox = RectF(340f, 22f, RIGHT, 88f)
+                canvas!!.drawRoundRect(metaBox, 6f, 6f, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = paleBlue })
+                canvas!!.drawRoundRect(metaBox, 6f, 6f, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = line; style = Paint.Style.STROKE; strokeWidth = 0.8f })
+
+                drawText(canvas!!, "Invoice No:", 350f, 42f, 9f, muted, bold = true)
+                drawText(canvas!!, bill.number, RIGHT - 10f, 42f, 9.5f, navy, bold = true, align = Paint.Align.RIGHT)
+
+                drawText(canvas!!, "Invoice Date:", 350f, 60f, 9f, muted, bold = true)
+                drawText(canvas!!, bill.date, RIGHT - 10f, 60f, 9f, navy, align = Paint.Align.RIGHT)
+
+                drawText(canvas!!, "Payment Mode:", 350f, 78f, 9f, muted, bold = true)
+                drawText(canvas!!, bill.paymentMode, RIGHT - 10f, 78f, 9f, if (gift) green else navy, bold = true, align = Paint.Align.RIGHT)
+
+                // 2-Column Addresses Grid (Sold By & Billing / Shipping Address)
+                val gridTop = 98f
+                val gridBottom = 186f
+                val midX = LEFT + (RIGHT - LEFT) / 2f
+                val gridRect = RectF(LEFT, gridTop, RIGHT, gridBottom)
+                canvas!!.drawRoundRect(gridRect, 6f, 6f, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = paper })
+                canvas!!.drawRoundRect(gridRect, 6f, 6f, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = line; style = Paint.Style.STROKE; strokeWidth = 0.8f })
+                canvas!!.drawLine(midX, gridTop, midX, gridBottom, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = line; strokeWidth = 0.8f })
+
+                // Left Column: Sold By
+                drawText(canvas!!, "SOLD BY", LEFT + 10f, gridTop + 16f, 8f, muted, bold = true)
+                drawText(canvas!!, "AVANI SUTO CLOTHING & TEXTILES", LEFT + 10f, gridTop + 32f, 10.5f, navy, bold = true)
+                drawText(canvas!!, "Main Road, Ward No 11, Simri Bakhtiarpur", LEFT + 10f, gridTop + 47f, 8.5f, muted)
+                drawText(canvas!!, "Saharsa, Bihar - 852127", LEFT + 10f, gridTop + 60f, 8.5f, muted)
+                drawText(canvas!!, "Place of Supply: Bihar (10)", LEFT + 10f, gridTop + 74f, 8f, muted, bold = true)
+
+                // Right Column: Billing Address / Shipped To
+                drawText(canvas!!, if (gift) "RECIPIENT / SHIPPED TO" else "BILLING / SHIPPING ADDRESS", midX + 10f, gridTop + 16f, 8f, muted, bold = true)
+                drawText(canvas!!, bill.customerName.ifBlank { "Customer" }, midX + 10f, gridTop + 32f, 10.5f, navy, bold = true)
+                if (bill.phone.isNotBlank()) drawText(canvas!!, "Phone: ${bill.phone}", midX + 10f, gridTop + 47f, 8.5f, muted)
+                val statusLabel = if (gift) "COMPLIMENTARY GIFT (₹0 Payable)" else if (bill.due > 0) "Balance Due: ${money(bill.due)}" else "PAID IN FULL"
+                drawText(canvas!!, statusLabel, midX + 10f, gridTop + 62f, 9f, if (bill.due > 0) orange else green, bold = true)
                 if (bill.paymentBreakdown.isNotEmpty()) {
                     val methods = bill.paymentBreakdown.entries.joinToString(" · ") { "${it.key} ${money(it.value)}" }
-                    drawText(canvas!!, methods.take(48), 373f, 193f, 7.5f, muted)
+                    drawText(canvas!!, methods.take(40), midX + 10f, gridTop + 75f, 7.5f, muted)
                 }
-                y = 210f
+
+                y = gridBottom + 14f
             } else {
-                drawText(canvas!!, "AVANI SUTO  ·  ${bill.number}", LEFT, 39f, 11f, navy, bold = true)
-                drawText(canvas!!, "Continued", RIGHT, 39f, 9f, muted, align = Paint.Align.RIGHT)
-                y = 70f
+                drawText(canvas!!, "AVANI SUTO  ·  Invoice: ${bill.number}", LEFT, 38f, 10f, navy, bold = true)
+                drawText(canvas!!, "Continued (Page $pageNumber)", RIGHT, 38f, 8.5f, muted, align = Paint.Align.RIGHT)
+                y = 52f
             }
+
             drawTableHeader(canvas!!, y)
-            y += 30f
+            y += 26f
         }
 
         fun finishPage() {
             val active = page ?: return
-            drawRule(active.canvas, PAGE_HEIGHT - 43f)
-            drawText(active.canvas, "Avani Suto  ·  ${bill.number}", LEFT, PAGE_HEIGHT - 25f, 8f, muted)
-            drawText(active.canvas, "Page $pageNumber", RIGHT, PAGE_HEIGHT - 25f, 8f, muted, align = Paint.Align.RIGHT)
+            drawRule(active.canvas, PAGE_HEIGHT - 38f)
+            drawText(active.canvas, "Avani Suto  ·  Invoice ${bill.number}", LEFT, PAGE_HEIGHT - 22f, 8f, muted)
+            drawText(active.canvas, "Page $pageNumber", RIGHT, PAGE_HEIGHT - 22f, 8f, muted, align = Paint.Align.RIGHT)
             document.finishPage(active)
             page = null
             canvas = null
@@ -90,65 +114,102 @@ object InvoicePdfGenerator {
 
         try {
             startPage()
+            var totalQuantityCount = 0.0
             bill.items.forEachIndexed { itemIndex, item ->
+                totalQuantityCount += item.quantity
                 val name = item.name.ifBlank { item.sku }
-                val lines = wrap(name, 22).take(2)
-                // Keep a separate SKU column while preserving space between item rows.
-                val rowHeight = if (item.sku.isNotBlank()) 51f else 43f
-                if (y + rowHeight > PAGE_HEIGHT - 72f) {
+                val lines = wrap(name, 32).take(2)
+                val rowHeight = if (item.sku.isNotBlank()) 42f else 36f
+                if (y + rowHeight > PAGE_HEIGHT - 68f) {
                     finishPage()
                     startPage()
                 }
                 val c = canvas!!
-                val centeredBaseline = y + rowHeight / 2f + 3f
-                val nameStartBaseline = centeredBaseline - (lines.size - 1) * 6.5f
-                drawText(c, (itemIndex + 1).toString(), 46f, y, 9f, muted)
-                lines.forEachIndexed { index, text -> drawText(c, text, 72f, nameStartBaseline + index * 13f, 9f, navy, bold = true) }
-                if (item.sku.isNotBlank()) drawText(c, item.sku, 235f, centeredBaseline, 9f, muted)
+                val centeredBaseline = y + rowHeight / 2f + 2.5f
+                val nameStartBaseline = centeredBaseline - (lines.size - 1) * 5.5f
+
+                // Row content
+                drawText(c, (itemIndex + 1).toString(), LEFT + 8f, centeredBaseline, 8.5f, muted)
+                lines.forEachIndexed { index, text ->
+                    drawText(c, text, LEFT + 28f, nameStartBaseline + index * 11.5f, 8.5f, navy, bold = true)
+                }
+                if (item.sku.isNotBlank()) {
+                    drawText(c, "SKU: ${item.sku}", LEFT + 28f, nameStartBaseline + lines.size * 11.5f, 7.5f, muted)
+                }
+
                 val quantityLabel = if (item.requiresMeasuredQuantity() && item.measureQuantity > 0) {
-                    "${formatQuantity(item.quantity)} ${unitShort(item.quantityUnit())} · ${formatQuantity(item.measureQuantity)} ${unitShort(item.priceUnit())}"
+                    "${formatQuantity(item.quantity)} ${unitShort(item.quantityUnit())}\n(${formatQuantity(item.measureQuantity)} ${unitShort(item.priceUnit())})"
                 } else {
                     "${formatQuantity(item.quantity)} ${unitShort(item.quantityUnit())}"
                 }
-                drawText(c, quantityLabel, 346f, centeredBaseline, 9f, muted, align = Paint.Align.RIGHT)
-                drawText(c, money(item.unitPrice), 425f, centeredBaseline, 9f, muted, align = Paint.Align.RIGHT)
-                drawText(c, if (item.discount > 0) money(item.discount) else "—", 480f, centeredBaseline, 9f, muted, align = Paint.Align.RIGHT)
-                drawText(c, money(item.lineTotal), RIGHT - 2f, centeredBaseline, 9f, navy, align = Paint.Align.RIGHT)
+                drawText(c, quantityLabel, 280f, centeredBaseline, 8.5f, muted, align = Paint.Align.RIGHT)
+                drawText(c, money(item.unitPrice), 350f, centeredBaseline, 8.5f, muted, align = Paint.Align.RIGHT)
+                drawText(c, if (item.discount > 0) money(item.discount) else "0.00", 415f, centeredBaseline, 8.5f, muted, align = Paint.Align.RIGHT)
+
+                val taxableVal = (item.lineTotal).coerceAtLeast(0)
+                drawText(c, money(taxableVal), 480f, centeredBaseline, 8.5f, muted, align = Paint.Align.RIGHT)
+                drawText(c, money(item.lineTotal), RIGHT - 6f, centeredBaseline, 8.5f, navy, bold = true, align = Paint.Align.RIGHT)
+
                 y += rowHeight
-                drawRule(c, y - 7f)
+                drawRule(c, y - 4f)
             }
 
+            // Summary Block Height Check
             val needsDiscountRow = bill.discount > 0 || bill.items.any { it.discount > 0 }
             val needsExtraRow = bill.miscellaneousExtra > 0
-            val summaryHeight = 132f + (if (needsDiscountRow) 21f else 0f) + (if (needsExtraRow) 21f else 0f)
-            if (y + summaryHeight > PAGE_HEIGHT - 66f) {
+            val summaryHeight = 125f + (if (needsDiscountRow) 18f else 0f) + (if (needsExtraRow) 18f else 0f)
+            if (y + summaryHeight > PAGE_HEIGHT - 50f) {
                 finishPage()
                 startPage()
             }
-            y += 12f
+
+            // Table Summary Bar (TOTAL QTY & TOTAL PRICE)
+            val summaryBarRect = RectF(LEFT, y, RIGHT, y + 22f)
+            canvas!!.drawRect(summaryBarRect, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = paleBlue })
+            canvas!!.drawRect(summaryBarRect, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = line; style = Paint.Style.STROKE; strokeWidth = 0.8f })
+
+            drawText(canvas!!, "TOTAL QTY: ${formatQuantity(totalQuantityCount)}", LEFT + 10f, y + 15f, 9f, navy, bold = true)
+            drawText(canvas!!, "TOTAL PRICE: ${money(bill.total)}", RIGHT - 10f, y + 15f, 9f, navy, bold = true, align = Paint.Align.RIGHT)
+            drawText(canvas!!, "All values are in INR (₹)", 290f, y + 15f, 8f, muted, align = Paint.Align.CENTER)
+
+            y += 32f
+
+            // Subtotal / Discounts / Balance Box
             val subtotal = bill.subtotal.takeIf { it > 0 } ?: bill.items.sumOf { it.lineTotal + it.discount }
             val discount = bill.discount.takeIf { it > 0 } ?: bill.items.sumOf { it.discount }
+
             if (needsDiscountRow || needsExtraRow) {
-                summaryRow(canvas!!, "Total amount", money(subtotal), y); y += 21f
+                summaryRow(canvas!!, "Gross Subtotal", money(subtotal), y); y += 18f
                 if (needsDiscountRow) {
-                    summaryRow(canvas!!, "Discount", "− ${money(discount)}", y, orange); y += 21f
+                    summaryRow(canvas!!, "Discount", "− ${money(discount)}", y, orange); y += 18f
                 }
                 if (needsExtraRow) {
-                    summaryRow(canvas!!, "Miscellaneous extra", "+ ${money(bill.miscellaneousExtra)}", y, navy); y += 23f
+                    summaryRow(canvas!!, "Miscellaneous Extra", "+ ${money(bill.miscellaneousExtra)}", y, navy); y += 18f
                 }
             }
+
             drawRule(canvas!!, y)
-            y += 24f
-            summaryRow(canvas!!, if (gift) "AMOUNT PAYABLE" else "FINAL AMOUNT", money(bill.total), y, navy, bold = true, size = 15f)
-            y += 29f
+            y += 20f
+            summaryRow(canvas!!, if (gift) "TOTAL AMOUNT PAYABLE" else "FINAL AMOUNT", money(bill.total), y, navy, bold = true, size = 13f)
+            y += 22f
+
             if (!gift) {
-                summaryRow(canvas!!, "Amount received", money(bill.paid), y); y += 20f
-                summaryRow(canvas!!, "Balance due", money(bill.due), y, if (bill.due > 0) orange else green, bold = true)
+                summaryRow(canvas!!, "Amount Received", money(bill.paid), y); y += 18f
+                summaryRow(canvas!!, "Balance Due", money(bill.due), y, if (bill.due > 0) orange else green, bold = true)
             }
-            y += 37f
-            drawText(canvas!!, if (gift) "With compliments from Avani Suto." else "Thank you for shopping with Avani Suto.", LEFT, y, 10f, navy, bold = true)
-            if (!gift) drawText(canvas!!, "Goods once sold are subject to the shop's exchange policy.", LEFT, y + 16f, 8f, muted)
-            drawText(canvas!!, "Authorised signature", RIGHT, y + 21f, 8f, muted, align = Paint.Align.RIGHT)
+
+            y += 28f
+
+            // Bottom Declaration & Authorized Signature Block
+            val footerTop = y
+            drawText(canvas!!, "Declaration & Terms", LEFT, footerTop, 8.5f, navy, bold = true)
+            drawText(canvas!!, if (gift) "With compliments from Avani Suto." else "Thank you for shopping with Avani Suto.", LEFT, footerTop + 14f, 8.5f, muted)
+            if (!gift) drawText(canvas!!, "Goods once sold are subject to the shop's exchange policy. E. & O.E.", LEFT, footerTop + 26f, 7.5f, muted)
+
+            // Authorized Signature
+            drawText(canvas!!, "For AVANI SUTO", RIGHT, footerTop, 8.5f, navy, bold = true, align = Paint.Align.RIGHT)
+            drawText(canvas!!, "Authorized Signature", RIGHT, footerTop + 32f, 8f, muted, align = Paint.Align.RIGHT)
+
             finishPage()
             document.writeTo(output)
             return output.toByteArray()
@@ -158,18 +219,18 @@ object InvoicePdfGenerator {
     }
 
     private fun drawTableHeader(canvas: Canvas, y: Float) {
-        val rect = RectF(LEFT, y - 17f, RIGHT, y + 12f)
+        val rect = RectF(LEFT, y - 14f, RIGHT, y + 10f)
         canvas.drawRoundRect(rect, 4f, 4f, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = navy })
-        drawText(canvas, "NO.", 46f, y + 1f, 8f, paper, bold = true)
-        drawText(canvas, "PRODUCT", 72f, y + 1f, 8f, paper, bold = true)
-        drawText(canvas, "SKU", 235f, y + 1f, 8f, paper, bold = true)
-        drawText(canvas, "QTY", 350f, y + 1f, 8f, paper, bold = true, align = Paint.Align.RIGHT)
-        drawText(canvas, "RATE", 425f, y + 1f, 8f, paper, bold = true, align = Paint.Align.RIGHT)
-        drawText(canvas, "DISC.", 480f, y + 1f, 8f, paper, bold = true, align = Paint.Align.RIGHT)
-        drawText(canvas, "AMOUNT", RIGHT - 2f, y + 1f, 8f, paper, bold = true, align = Paint.Align.RIGHT)
+        drawText(canvas, "#", LEFT + 8f, y + 2f, 8f, paper, bold = true)
+        drawText(canvas, "PRODUCT DESCRIPTION", LEFT + 28f, y + 2f, 8f, paper, bold = true)
+        drawText(canvas, "QTY", 280f, y + 2f, 8f, paper, bold = true, align = Paint.Align.RIGHT)
+        drawText(canvas, "GROSS RATE", 350f, y + 2f, 8f, paper, bold = true, align = Paint.Align.RIGHT)
+        drawText(canvas, "DISCOUNT", 415f, y + 2f, 8f, paper, bold = true, align = Paint.Align.RIGHT)
+        drawText(canvas, "TAXABLE VAL", 480f, y + 2f, 8f, paper, bold = true, align = Paint.Align.RIGHT)
+        drawText(canvas, "TOTAL", RIGHT - 6f, y + 2f, 8f, paper, bold = true, align = Paint.Align.RIGHT)
     }
 
-    private fun summaryRow(canvas: Canvas, label: String, value: String, y: Float, color: Int = muted, bold: Boolean = false, size: Float = 10f) {
+    private fun summaryRow(canvas: Canvas, label: String, value: String, y: Float, color: Int = muted, bold: Boolean = false, size: Float = 9.5f) {
         drawText(canvas, label, 350f, y, size, color, bold)
         drawText(canvas, value, RIGHT, y, size, color, bold, Paint.Align.RIGHT)
     }
