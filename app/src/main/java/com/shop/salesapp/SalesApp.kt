@@ -2019,7 +2019,6 @@ internal fun SalesApp(operationScope: CoroutineScope) {
                     },
                     onCatalog = { navigateTo(Screen.Catalog) },
                     onProcurement = if (isAdministrator) ({ navigateTo(Screen.Procurement) }) else null,
-                    onViewOrderRequests = { navigateTo(Screen.OrderRequests); syncOrderRequests() },
                     onCreateBillOrOrder = {
                         restoreBillDraft()
                         navigateTo(Screen.Bill)
