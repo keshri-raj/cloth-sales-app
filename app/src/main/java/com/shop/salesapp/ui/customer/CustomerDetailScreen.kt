@@ -206,7 +206,7 @@ fun CustomerDetailScreen(
                                 )
                             }
                             Text(
-                                text = if (bill != null) tr("Paid ₹${bill.paid} · Due ₹${bill.due}", "मिला ₹${bill.paid} · बकाया ₹${bill.due}")
+                                text = if (bill != null) if (bill.paymentMode == "Gift") tr("Gift bill · ₹0 payable", "उपहार बिल · ₹0 देय") else tr("Paid ₹${bill.paid} · Due ₹${bill.due}", "मिला ₹${bill.paid} · बकाया ₹${bill.due}")
                                 else tr("${order?.productName.orEmpty()} · Qty ${order?.let { formatQuantity(it.quantity) }.orEmpty()}", "${order?.productName.orEmpty()} · मात्रा ${order?.let { formatQuantity(it.quantity) }.orEmpty()}"),
                                 modifier = Modifier.padding(start = 56.dp, top = 6.dp, bottom = 8.dp),
                                 color = if (isCredit) Color(0xFFB3261E) else if (order != null) Color(0xFF1769AA) else Teal,

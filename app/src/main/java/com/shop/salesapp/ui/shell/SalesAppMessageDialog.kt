@@ -49,7 +49,7 @@ internal fun SalesAppMessageDialog(
         if (savedBill != null) {
             AlertDialog(
                 onDismissRequest = onDismiss,
-                title = { Text(tr("Bill saved", "बिल सेव हो गया"), fontSize = 22.sp, fontWeight = FontWeight.Bold, color = Ink) },
+                title = { Text(if (savedBill.paymentMode == "Gift") tr("Gift bill saved", "उपहार बिल सेव हो गया") else tr("Bill saved", "बिल सेव हो गया"), fontSize = 22.sp, fontWeight = FontWeight.Bold, color = Ink) },
                 text = {
                     Surface(color = Color(0xFFEAF3EF), shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth()) {
                         Row(

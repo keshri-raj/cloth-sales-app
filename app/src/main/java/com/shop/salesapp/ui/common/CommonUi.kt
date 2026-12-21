@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material.icons.rounded.StarOutline
@@ -70,6 +71,7 @@ fun ScreenHeader(
     premiumActive: Boolean = false,
     premiumEnabled: Boolean = true,
     onPremiumClick: (() -> Unit)? = null,
+    clearAsIcon: Boolean = false,
     trailingAction: (@Composable () -> Unit)? = null
 ) {
     Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
@@ -92,7 +94,9 @@ fun ScreenHeader(
             }
         }
         if (onClear != null) {
-            TextButton(onClick = onClear, enabled = clearEnabled) {
+            if (clearAsIcon) IconButton(onClick = onClear, enabled = clearEnabled, modifier = Modifier.size(44.dp)) {
+                Icon(Icons.Rounded.Close, contentDescription = tr("Clear", "साफ़ करें"), tint = if (clearEnabled) Teal else Muted)
+            } else TextButton(onClick = onClear, enabled = clearEnabled) {
                 Text(tr("Clear", "साफ़ करें"), color = if (clearEnabled) Teal else Muted)
             }
         }

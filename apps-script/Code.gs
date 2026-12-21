@@ -198,9 +198,11 @@ function dispatchApi_(request) {
         result = withWriteLock_(function () { return createProduct_(config, payload); });
         break;
       case 'createInvoice':
+        if (String(payload.paymentMode || '').trim() === 'Gift') requireAdmin_(user);
         result = withWriteLock_(function () { return createInvoice_(config, payload, user.email); });
         break;
       case 'updateInvoice':
+        if (String(payload.paymentMode || '').trim() === 'Gift') throw apiError_('Gift bills must be created as a new bill.', 400);
         result = withWriteLock_(function () { return createInvoice_(config, payload, user.email, String(payload.invoiceNumber || '').trim()); });
         break;
       default:
@@ -472,7 +474,8 @@ function applyDeletionRequest_(config, requestRow, columns) {
     if (!invoice) throw apiError_('That bill was not found.', 404);
     if (!isCancellationWithinDays_(invoice.Date, requestRow[columns['Created At']], 7)) throw apiError_('This bill cancellation request was not made within 7 days.', 409);
     if (String(invoice.Status || '').toUpperCase() !== 'VOIDED') {
-      const tables = getTables_(config, ['Sales Items', 'Sales Returns', 'Inventory', 'Inventory Batches', 'Payments']);
+      const affected = ['Sales Invoices', 'Sales Items', 'Inventory', 'Customers', 'Payments', 'Inventory Batches'];
+      const tables = getTables_(config, ['Sales Items', 'Sales Returns', 'Inventory', 'Inventory Batches', 'Payments'].concat(String(invoice['Payment Mode']) === 'Gift' ? ['Finance Entries'] : []));
       if (tables['Sales Returns'].rows.some(function(r) { return String(r['Invoice #']) === recordId && String(r.Status || '').toUpperCase() !== 'VOIDED'; })) {
         throw apiError_('This bill has a return and cannot be cancelled. Review the returns first.', 409);
       }
@@ -503,7 +506,14 @@ function applyDeletionRequest_(config, requestRow, columns) {
         cells.push({ table: payments, rowNumber: row._rowNumber, header: 'Status', value: 'VOIDED' });
       });
       Object.values(groups).forEach(function(batches) { batchWritePlans_(batchTable, batches, plans, cells); });
-      writeRecords_(config, plans, ['Sales Invoices', 'Sales Items', 'Inventory', 'Customers', 'Payments', 'Inventory Batches'], cells);
+      if (String(invoice['Payment Mode']) === 'Gift') {
+        const finance = tables['Finance Entries'];
+        finance.rows.filter(function(row) { return row.Type === 'GIFT_EXPENSE' && String(row.Reference) === recordId; }).forEach(function(row) {
+          cells.push({ table: finance, rowNumber: row._rowNumber, header: 'Type', value: 'VOIDED_GIFT' });
+        });
+        affected.push('Finance Entries');
+      }
+      writeRecords_(config, plans, affected, cells);
     }
   } else if (type === 'ORDER') {
     const sheet = SpreadsheetApp.openById(config.spreadsheetId).getSheetByName('Order Requests');
@@ -860,7 +870,7 @@ function financeRecord_(type, category, amount, paid, method, description, refer
 function financeOverview_(config) {
   const table = getTable_(config, 'Finance Entries');
   const totals = { deposits: 0, expenses: 0, paidExpenses: 0, due: 0, cash: 0, bank: 0, unallocated: 0 };
-  const sourceRows = table.rows.slice();
+  const sourceRows = table.rows.filter(function(row) { return row.Type !== 'VOIDED_GIFT'; });
   const paymentTable = readPaymentsTable_(config);
   if (paymentTable) paymentTable.rows.forEach(function(row) {
     const amount = Number(row.Amount || 0), method = String(row['Payment Method'] || '');
@@ -881,6 +891,7 @@ function financeOverview_(config) {
     const amount = Number(row.Amount || 0), paid = Number(row['Paid Amount'] || 0), due = Number(row['Due Amount'] || 0);
     const sign = ['EXPENSE', 'REFUND', 'EXPENSE_PAYMENT'].includes(type) ? -1 : 1;
     if (type === 'DEPOSIT' || type === 'RECEIPT') totals.deposits += amount;
+    if (type === 'GIFT_EXPENSE') totals.expenses += amount;
     if (type === 'EXPENSE') {
       totals.expenses += amount;
       totals.paidExpenses += paid;
@@ -1372,7 +1383,7 @@ function productHistory_(config, sku) {
     if (String(r.SKU || '').trim() !== sku || !number || !Number.isFinite(quantity) || quantity <= 0 ||
         String(r.Status || '').toUpperCase() === 'VOIDED' ||
         (invoice && String(invoice.Status || '').toUpperCase() === 'VOIDED')) return;
-    events.push({ id: 'sale:' + r._rowNumber, type: 'sale', date: historyDate_((invoice || {}).Date || r.Date),
+    events.push({ id: 'sale:' + r._rowNumber, type: invoice && String(invoice['Payment Mode']) === 'Gift' ? 'gift' : 'sale', date: historyDate_((invoice || {}).Date || r.Date),
       quantity: -quantity, customer: String((invoice || {})['Customer Name'] ||
         (customers[String((invoice || {})['Customer ID'] || '').trim()] || {})['Customer Name'] || ''),
       invoiceNumber: invoice ? number : '', reference: number });
@@ -1466,6 +1477,7 @@ function partialReturn_(config, payload, userEmail) {
     return String(row['Invoice #'] || '').trim() === invoiceNumber && String(row.Status || '').toUpperCase() !== 'VOIDED';
   });
   if (!invoice) throw apiError_('This bill is no longer active.', 404);
+  if (String(invoice['Payment Mode']) === 'Gift') throw apiError_('Cancel the gift bill to restore its stock.', 409);
   const line = tables['Sales Items'].rows.find(function (row) { return row._rowNumber === lineNumber && String(row['Invoice #'] || '').trim() === invoiceNumber && String(row.Status || '').toUpperCase() !== 'VOIDED'; });
   if (!line) throw apiError_('This bill item is no longer available for return.', 404);
   const product = tables.Inventory.rows.find(function (row) { return String(row.SKU || '').trim() === String(line.SKU || '').trim(); }) || {};
@@ -1939,7 +1951,7 @@ function listBills_(config, phone, requestedNumber) {
       const paymentMode = String(row['Payment Mode'] || '').trim();
       if (requestedNumber) return invoiceNumber === requestedNumber;
       return invoiceNumber && customerPhone.length >= 8 && Number.isFinite(total) && total >= 0 &&
-        (itemsByInvoice[invoiceNumber] || 0) > 0 && ['Cash', 'UPI', 'Card', 'Credit', 'Split'].includes(paymentMode) &&
+        (itemsByInvoice[invoiceNumber] || 0) > 0 && ['Cash', 'UPI', 'Card', 'Credit', 'Split', 'Wallet', 'Gift'].includes(paymentMode) &&
         (!requestedNumber || invoiceNumber === requestedNumber) &&
         (!digits || customerPhone === digits);
     })
@@ -2031,7 +2043,7 @@ function invoicePdf_(config, payload) {
       lineTotal: Number(row['Line Total'] || Math.max(0, invoicePriceQuantity_(quantity, Number(row['Measure Quantity'] || 0), normalizedProductUnit_(row.Unit, product['Fractional Quantity']), normalizedPricingUnit_(row['Pricing Unit']) || productUnit_(product)) * unitPrice - discount)),
     };
   });
-  if (!lines.length || lines.some(function (line) { return !line.name || line.quantity < 0.001 || line.unitPrice <= 0; })) {
+  if (!lines.length || lines.some(function (line) { return !line.name || line.quantity < 0.001 || (String(invoiceRow['Payment Mode']) !== 'Gift' && line.unitPrice <= 0); })) {
     throw apiError_('Bill items are incomplete, so its PDF cannot be refreshed. Ask the manager to check this bill.', 409);
   }
   const invoice = {
@@ -2040,7 +2052,7 @@ function invoicePdf_(config, payload) {
     discount: lines.reduce(function (sum, line) { return sum + line.discount; }, 0),
     miscellaneousExtra: Number(invoiceRow['Miscellaneous Extra'] || 0),
     total: total,
-    paymentMode: String(invoiceRow['Payment Mode'] || ''), paid: paid, due: Math.max(0, total - paid),
+    paymentMode: String(invoiceRow['Payment Mode'] || ''), paid: paid, due: Math.max(0, total - paid), giftCategory: String(invoiceRow['Gift Category'] || ''), giftReason: String(invoiceRow['Gift Reason'] || ''),
   };
   const customer = { name: String(invoiceRow['Customer Name'] || ''), phone: String(invoiceRow['Customer Phone'] || '') };
   const pdf = buildInvoicePdf_(invoice, customer, lines);
@@ -2098,7 +2110,8 @@ function generateInvoicePdf_(config, payload) {
       lineTotal: Number(row['Line Total'] || Math.max(0, invoicePriceQuantity_(quantity, Number(row['Measure Quantity'] || 0), normalizedProductUnit_(row.Unit, product['Fractional Quantity']), normalizedPricingUnit_(row['Pricing Unit'] || product['Pricing Unit']) || productUnit_(product)) * unitPrice - discount)),
     };
   });
-  if (total <= 0 || !lines.length || lines.some(function (line) { return !line.name || line.quantity < 0.001 || line.unitPrice <= 0 || line.lineTotal <= 0; })) {
+  const gift = String(invoiceRow['Payment Mode']) === 'Gift';
+  if ((!gift && total <= 0) || !lines.length || lines.some(function (line) { return !line.name || line.quantity < 0.001 || (!gift && (line.unitPrice <= 0 || line.lineTotal <= 0)); })) {
     throw apiError_('The bill is saved, but its PDF details are incomplete. Ask the manager to check the bill.', 409);
   }
   const invoice = {
@@ -2106,7 +2119,7 @@ function generateInvoicePdf_(config, payload) {
     subtotal: lines.reduce(function (sum, line) { return sum + Math.round(invoicePriceQuantity_(line.quantity, line.measureQuantity, line.unit, line.pricingUnit) * line.unitPrice); }, 0),
     discount: lines.reduce(function (sum, line) { return sum + line.discount; }, 0),
     miscellaneousExtra: Number(invoiceRow['Miscellaneous Extra'] || 0),
-    total: total, paymentMode: String(invoiceRow['Payment Mode'] || ''), paid: paid, due: Math.max(0, total - paid),
+    total: total, paymentMode: String(invoiceRow['Payment Mode'] || ''), paid: paid, due: Math.max(0, total - paid), giftCategory: String(invoiceRow['Gift Category'] || ''), giftReason: String(invoiceRow['Gift Reason'] || ''),
   };
   const customer = { name: String(invoiceRow['Customer Name'] || ''), phone: String(invoiceRow['Customer Phone'] || '') };
   const pdf = buildInvoicePdf_(invoice, customer, lines);
@@ -2573,8 +2586,15 @@ function createInvoice_(config, payload, userEmail, editingInvoiceNumber) {
   const name = String(customerInput.name || '').trim();
   const paymentMode = String(payload.paymentMode || '').trim();
   const items = payload.items;
+  const gift = paymentMode === 'Gift';
+  const giftCategory = String(payload.giftCategory || '').trim();
+  const giftReason = String(payload.giftReason || '').trim().slice(0, 200);
+  const giftRequestId = String(payload.giftRequestId || '').trim();
+  if (gift && (editingInvoiceNumber || !['Staff gift', 'Promotional gift', 'Other gift'].includes(giftCategory) || !giftRequestId || giftRequestId.length > 120 ||
+      Number(payload.amountReceived || 0) !== 0 || Number(payload.discountValue || 0) !== 0 || Number(payload.miscellaneousExtra || 0) !== 0 ||
+      (Array.isArray(payload.payments) && payload.payments.length))) throw apiError_('Gift bills require a category and have no payment, discount or extra.', 400);
   if (normalizedPhone_(phone).length < 8) throw apiError_('Enter a valid customer phone number.', 400);
-  if (!['Cash', 'UPI', 'Card', 'Wallet', 'Credit', 'Split'].includes(paymentMode)) throw apiError_('Choose Cash, UPI, Card, Wallet, Credit, or Split.', 400);
+  if (!['Cash', 'UPI', 'Card', 'Wallet', 'Credit', 'Split', 'Gift'].includes(paymentMode)) throw apiError_('Choose Cash, UPI, Card, Wallet, Credit, or Split.', 400);
   if (!Array.isArray(items) || items.length === 0 || items.length > 100) throw apiError_('Add between 1 and 100 clothes before saving the bill.', 400);
   if (items.some(function (item) { return !item || typeof item !== 'object' || !String(item.sku || '').trim(); })) {
     throw apiError_('One or more bill items are missing a cloth code. Remove the incomplete item and add it again.', 400);
@@ -2586,7 +2606,19 @@ function createInvoice_(config, payload, userEmail, editingInvoiceNumber) {
   // reading headers or reserving rows for a measured-price sale.
   ensureColumns_(config, 'Sales Items', ['Status', 'Unit', 'Pricing Unit', 'Measure Quantity', 'Batch Allocations']);
   ensureColumns_(config, 'Sales Invoices', ['Miscellaneous Extra']);
-  const tables = getTables_(config, ['Inventory', 'Customers', 'Sales Invoices', 'Sales Items', 'Payments', 'Sales Returns', 'Inventory Batches']);
+  if (gift) ensureColumns_(config, 'Sales Invoices', ['Gift Category', 'Gift Reason']);
+  const targets = ['Inventory', 'Customers', 'Sales Invoices', 'Sales Items', 'Payments', 'Sales Returns', 'Inventory Batches'];
+  if (gift) targets.push('Finance Entries');
+  const tables = getTables_(config, targets);
+  if (gift) {
+    const previous = tables['Finance Entries'].rows.find(function(row) { return String(row['Client Request ID']) === giftRequestId; });
+    if (previous) {
+      if (previous.Type !== 'GIFT_EXPENSE' || previous.Category !== giftCategory) throw apiError_('This gift request was already used or cancelled.', 409);
+      const bill = listBills_(config, '', String(previous.Reference))[0];
+      if (!bill || bill.voided || normalizedPhone_(bill.phone) !== normalizedPhone_(phone)) throw apiError_('This gift reference cannot be reused.', 409);
+      return bill;
+    }
+  }
   const inventory = tables.Inventory;
   const customers = tables.Customers;
   const invoices = tables['Sales Invoices'];
@@ -2595,6 +2627,7 @@ function createInvoice_(config, payload, userEmail, editingInvoiceNumber) {
   const existingInvoice = editingInvoiceNumber
     ? invoices.rows.find(function (row) { return String(row['Invoice #'] || '').trim() === editingInvoiceNumber && String(row.Status || '').toUpperCase() !== 'VOIDED'; })
     : null;
+  if (existingInvoice && String(existingInvoice['Payment Mode']) === 'Gift') throw apiError_('Cancel the gift bill before recording a replacement.', 409);
   if (editingInvoiceNumber && !existingInvoice) throw apiError_('That saved bill is no longer active. Sync the bills and try again.', 404);
   if (editingInvoiceNumber && getTable_(config, 'Sales Returns').rows.some(function (row) {
     return String(row['Invoice #'] || '').trim() === editingInvoiceNumber && String(row.Status || '').toUpperCase() !== 'VOIDED';
@@ -2671,17 +2704,17 @@ function createInvoice_(config, payload, userEmail, editingInvoiceNumber) {
     const availableStock = stock + (oldQuantityBySku[String(product.SKU)] || 0);
     if (quantity > availableStock) throw apiError_('Only ' + availableStock + ' units of ' + product['Product Name'] + ' are available to this bill.', 409);
     const submittedUnitPrice = item.unitPrice;
-    const unitPrice = submittedUnitPrice === undefined || submittedUnitPrice === null || submittedUnitPrice === ''
+    const unitPrice = gift ? 0 : submittedUnitPrice === undefined || submittedUnitPrice === null || submittedUnitPrice === ''
       ? Number(product['Selling Price'])
       : Number(submittedUnitPrice);
-    if (!Number.isFinite(unitPrice) || unitPrice <= 0) throw apiError_('A valid selling price is missing for ' + product['Product Name'] + '. Ask the manager to correct it before billing.', 400);
+    if (!Number.isFinite(unitPrice) || (!gift && unitPrice <= 0)) throw apiError_('A valid selling price is missing for ' + product['Product Name'] + '. Ask the manager to correct it before billing.', 400);
     const unitCostValue = product['Unit Cost'] === '' ? 0 : Number(product['Unit Cost']);
     if (!Number.isFinite(unitCostValue) || unitCostValue < 0) throw apiError_('Cost information is invalid for ' + product['Product Name'] + '. Ask the manager to correct it before billing.', 400);
-    const sellAtCost = item.sellAtCost === true;
+    const sellAtCost = !gift && item.sellAtCost === true;
     if (sellAtCost && Math.abs(unitPrice - unitCostValue) > 0.001) {
       throw apiError_('Cost-price sale must use the exact cost price for ' + product['Product Name'] + '.', 400);
     }
-    if (!sellAtCost && unitPrice < unitCostValue) {
+    if (!gift && !sellAtCost && unitPrice < unitCostValue) {
       throw apiError_('Unit price cannot be below cost for ' + product['Product Name'] + '. Use the cost-price option to sell at cost.', 400);
     }
     const discount = Number(item.discount || 0);
@@ -2703,7 +2736,7 @@ function createInvoice_(config, payload, userEmail, editingInvoiceNumber) {
 
   if (resolvedLines.length !== items.length || resolvedLines.some(function (line) {
     return !line.sku || !line.name || !Number.isFinite(line.quantity) || line.quantity < 0.001 ||
-      !Number.isFinite(line.unitPrice) || line.unitPrice <= 0 || !Number.isFinite(line.lineTotal) || line.lineTotal <= 0;
+      !Number.isFinite(line.unitPrice) || (!gift && line.unitPrice <= 0) || !Number.isFinite(line.lineTotal) || (!gift && line.lineTotal <= 0);
   })) throw apiError_('Some bill details are incomplete. Check the cloth, price, and quantity, then try again.', 400);
   const subtotal = resolvedLines.reduce(function (sum, line) { return sum + line.lineTotal; }, 0);
   const discountValue = Number(payload.discountValue || 0);
@@ -2738,9 +2771,9 @@ function createInvoice_(config, payload, userEmail, editingInvoiceNumber) {
   }
   const merchandiseTotal = subtotal - billDiscount;
   const total = merchandiseTotal + miscellaneousExtra;
-  if (!Number.isFinite(total) || total <= 0) throw apiError_('The bill total must be greater than zero. Check the item prices and discounts.', 400);
+  if (!Number.isFinite(total) || (!gift && total <= 0)) throw apiError_('The bill total must be greater than zero. Check the item prices and discounts.', 400);
   const combinedCost = resolvedLines.reduce(function (sum, line) { return sum + line.batchCost; }, 0);
-  if (merchandiseTotal + 0.000001 < combinedCost) {
+  if (!gift && merchandiseTotal + 0.000001 < combinedCost) {
     throw apiError_('The bill total cannot be below the FIFO purchase cost of the items (₹' + batchCost_(combinedCost) + '). Review the selling prices or discount.', 400);
   }
   if (!String(customer['Customer Name'] || name || '').trim()) throw apiError_('Enter the customer name before saving this bill.', 400);
@@ -2799,12 +2832,13 @@ function createInvoice_(config, payload, userEmail, editingInvoiceNumber) {
         'Customer Phone': phone,
         Status: 'ACTIVE',
         'Miscellaneous Extra': miscellaneousExtra,
+        ...(gift ? { 'Gift Category': giftCategory, 'Gift Reason': giftReason, 'Gross Profit': 0 } : {}),
       },
     });
     resolvedLines.forEach(function (line, index) {
       plans.push({
         title: 'Sales Items', table: salesItems, rowNumber: salesRows[index],
-        record: { 'Invoice #': number, SKU: line.sku, Quantity: line.quantity, 'Unit Price': line.unitPrice, Discount: line.discount, Status: 'ACTIVE', Unit: line.unit, 'Pricing Unit': line.pricingUnit, 'Measure Quantity': line.measureQuantity || '', 'Batch Allocations': JSON.stringify(line.batchAllocations), COGS: line.batchCost },
+        record: { 'Invoice #': number, SKU: line.sku, Quantity: line.quantity, 'Unit Price': line.unitPrice, Discount: line.discount, Status: 'ACTIVE', Unit: line.unit, 'Pricing Unit': line.pricingUnit, 'Measure Quantity': line.measureQuantity || '', 'Batch Allocations': JSON.stringify(line.batchAllocations), COGS: line.batchCost, ...(gift ? { 'Gross Profit': 0 } : {}) },
       });
     });
     paymentParts.forEach(function (part, index) {
@@ -2838,7 +2872,16 @@ function createInvoice_(config, payload, userEmail, editingInvoiceNumber) {
       });
     }
     Object.values(allBatchGroups).forEach(function(batches) { batchWritePlans_(batchTable, batches, plans, cellPlans); });
-    writeRecords_(config, plans, ['Inventory', 'Customers', 'Sales Invoices', 'Sales Items', 'Payments', 'Inventory Batches'], cellPlans);
+    const affected = ['Inventory', 'Customers', 'Sales Invoices', 'Sales Items', 'Payments', 'Inventory Batches'];
+    if (gift) {
+      const finance = tables['Finance Entries'];
+      const expense = financeRecord_('GIFT_EXPENSE', giftCategory, batchCost_(combinedCost), batchCost_(combinedCost), 'Non-cash',
+        customerSummary.name + (giftReason ? ' · ' + giftReason : ''), number, giftRequestId, userEmail, date, { cash: 0, bank: 0, unallocated: 0 });
+      expense['Paid Amount'] = 0;
+      plans.push({ title: finance.title, table: finance, rowNumber: nextFreeRow_(finance), record: expense });
+      affected.push('Finance Entries');
+    }
+    writeRecords_(config, plans, affected, cellPlans);
     const paymentBreakdown = paymentParts.reduce(function (map, payment) { map[payment.method] = (map[payment.method] || 0) + payment.amount; return map; }, {});
     return { invoiceNumber: number, customer: customerSummary, items: resolvedLines, subtotal: subtotal, discount: billDiscount, miscellaneousExtra: miscellaneousExtra, total: total, paid: amountReceived, due: due, paymentMode: savedPaymentMode === 'Credit' ? 'Credit' : paymentMode === 'Split' ? 'Split' : paymentMethod, paymentBreakdown: paymentBreakdown, pdfUrl: '' };
   } catch (error) {
@@ -2928,7 +2971,7 @@ function writeRecords_(config, rowPlans, affectedTables, cellPlans) {
     const formulas = formulasForRow_(plan.title, plan.rowNumber, plan.table.headers);
     Object.keys(formulas).forEach(function (header) {
       const columnIndex = plan.table.headers.indexOf(header);
-      if (columnIndex < 0 || (header === 'COGS' && Object.prototype.hasOwnProperty.call(plan.record, header))) return;
+      if (columnIndex < 0 || (header === 'COGS' && Object.prototype.hasOwnProperty.call(plan.record, header)) || (header === 'Gross Profit' && Object.prototype.hasOwnProperty.call(plan.record, header))) return;
       requests.push({
         updateCells: {
           range: { sheetId: plan.table.sheetId, startRowIndex: plan.rowNumber - 1, endRowIndex: plan.rowNumber, startColumnIndex: columnIndex, endColumnIndex: columnIndex + 1 },
@@ -3027,7 +3070,8 @@ function buildInvoicePdf_(invoice, customer, lines) {
     const otherDigits = parts[0].slice(0, -3).replace(/\B(?=(\d{2})+(?!\d))/g, ',');
     return '₹' + (otherDigits ? otherDigits + ',' : '') + lastThree + '.' + parts[1];
   };
-  const status = invoice.due > 0 ? 'DUE' : 'PAID';
+  const gift = invoice.paymentMode === 'Gift';
+  const status = gift ? 'GIFT' : invoice.due > 0 ? 'DUE' : 'PAID';
   const statusColor = invoice.due > 0 ? '#a95b25' : '#32815c';
   const monthNames = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
   const dateParts = String(invoice.date || '').split('-');
@@ -3047,12 +3091,13 @@ function buildInvoicePdf_(invoice, customer, lines) {
     '@page{size:A5 portrait;margin:12mm 14mm 20mm}html{-webkit-print-color-adjust:exact;print-color-adjust:exact}*{box-sizing:border-box}body{font-family:Arial,sans-serif;color:#1d2936;font-size:10pt;margin:0}.invoice{position:relative;z-index:1;min-height:170mm}.top{display:flex;justify-content:space-between;align-items:flex-start;min-height:26mm}.brand{width:42%;text-align:center}.brand-mark{display:block;width:28mm;height:20mm;margin:0 auto 1mm}.brand-name{font-family:Georgia,serif;font-size:13pt;letter-spacing:1.1px;color:#102f50}.number{text-align:right;padding-top:2mm}.number-label{font-size:9pt;font-weight:bold;color:#596574;letter-spacing:.5px}.number-value{font-size:12pt;margin-top:2mm;white-space:nowrap}.title{font-family:Georgia,serif;color:#102f50;font-size:43pt;line-height:1;font-weight:bold;margin:1mm 0 3mm;letter-spacing:.3px}.date{display:flex;gap:10px;font-size:11pt;margin:0 0 6mm}.date b{font-weight:bold}.parties{display:flex;gap:10mm;margin-bottom:5mm}.party{width:50%;line-height:1.3}.party h2{font-size:12pt;margin:0 0 1mm;color:#202a35}.party .name{font-size:11pt;margin:0 0 1mm}.party .details{font-size:10pt;color:#556170;margin:0}.items{width:100%;border-collapse:collapse;table-layout:fixed;margin:0 0 2mm}.items th{background:#e9edef;font-weight:bold;text-align:left;padding:2mm 2.5mm;font-size:10pt}.items td{padding:4mm 2.5mm;border-bottom:1px solid #d1d8dd;font-size:10pt;vertical-align:middle}.items .item{width:29%;overflow-wrap:anywhere;font-weight:bold}.items .sku{width:18%;font-size:10pt;font-weight:normal;overflow-wrap:anywhere}.items .qty{width:14%}.items .price{width:21%}.items .amount{width:18%}.num{text-align:right;white-space:nowrap}.total-row{display:flex;justify-content:flex-end;align-items:center;gap:12mm;border-bottom:1px solid #cbd3da;padding:1.5mm 2mm;font-size:10.5pt;font-weight:bold}.total-row strong{color:#102f50;font-size:13pt}.total-row.final{padding:2mm 2mm 2.5mm;font-size:13pt}.total-row.final strong{font-size:16pt}.payment{display:flex;justify-content:space-between;align-items:center;position:relative;padding:4mm 0 1mm;min-height:23mm}.payment-details{line-height:1.65;font-size:10.5pt}.payment-details b{display:inline-block;min-width:34mm}.stamp{border:2px solid ' + statusColor + ';border-radius:5px;color:' + statusColor + ';font-size:18pt;font-weight:bold;letter-spacing:1.5px;padding:1mm 5mm;transform:rotate(-10deg);margin-right:3mm}.thanks{font-size:10pt;color:#566372;margin-top:4mm}.footer-wave{position:absolute;left:-14mm;bottom:-20mm;width:148mm;height:25mm;z-index:-1}.items thead{display:table-header-group}.items tr{page-break-inside:avoid;break-inside:avoid}.total-row,.payment,.thanks{page-break-inside:avoid;break-inside:avoid}' +
     '</style></head><body><main class="invoice">' +
     '<header class="top"><div class="brand">' + logo + '<div class="brand-name">AVANI SUTO</div></div><div class="number"><div class="number-label">INVOICE NO.</div><div class="number-value">' + escape(invoice.number) + '</div></div></header>' +
-    '<h1 class="title">INVOICE</h1><p class="date"><b>Date</b><span>' + escape(dateLabel) + '</span></p>' +
+    '<h1 class="title">' + (gift ? 'GIFT BILL' : 'INVOICE') + '</h1><p class="date"><b>Date</b><span>' + escape(dateLabel) + '</span></p>' +
     '<section class="parties"><div class="party"><h2>Billed to</h2><p class="name">' + escape(customer.name || 'Walk-in customer') + '</p><p class="details">' + escape(customer.phone || '') + '</p></div><div class="party"><h2>From</h2><p class="name"><b>Avani Suto</b></p><p class="details">Main Road, Ward No 11<br>Simri Bakhtiarpur<br>Saharsa-852127, Bihar</p></div></section>' +
     '<table class="items"><thead><tr><th class="item">Item</th><th class="sku">SKU</th><th class="qty num">Quantity</th><th class="price num">Price</th><th class="amount num">Amount</th></tr></thead><tbody>' + bodyRows + '</tbody></table>' +
     (invoice.discount > 0 || invoice.miscellaneousExtra > 0 ? '<div class="total-row"><span>Subtotal</span><strong>' + money(invoice.subtotal) + '</strong></div>' + (invoice.discount > 0 ? '<div class="total-row"><span>Discount</span><strong>− ' + money(invoice.discount) + '</strong></div>' : '') + (invoice.miscellaneousExtra > 0 ? '<div class="total-row"><span>Miscellaneous extra</span><strong>+ ' + money(invoice.miscellaneousExtra) + '</strong></div>' : '') : '') +
     '<div class="total-row final"><span>Total</span><strong>' + money(invoice.total) + '</strong></div>' +
-    '<section class="payment"><div class="payment-details"><div><b>Payment method</b> ' + escape(invoice.paymentMode) + '</div><div><b>Amount paid</b> ' + money(invoice.paid) + '</div><div><b>Balance due</b> ' + money(invoice.due) + '</div></div><div class="stamp">' + status + '</div></section>' +
+    (gift ? '<section class="payment"><div class="payment-details"><div><b>Gift category</b> ' + escape(invoice.giftCategory) + '</div><div><b>Amount payable</b> ' + money(0) + '</div></div><div class="stamp">GIFT</div></section>' :
+      '<section class="payment"><div class="payment-details"><div><b>Payment method</b> ' + escape(invoice.paymentMode) + '</div><div><b>Amount paid</b> ' + money(invoice.paid) + '</div><div><b>Balance due</b> ' + money(invoice.due) + '</div></div><div class="stamp">' + status + '</div></section>') +
     '<p class="thanks">Thank you for shopping with Avani Suto.</p><svg class="footer-wave" viewBox="0 0 600 110" preserveAspectRatio="none" aria-hidden="true"><path fill="#e3e8eb" d="M0 45C125 21 208 22 317 44c112 23 191 27 283-18v84H0Z"/><path fill="#102f50" d="M0 81c123-45 262-53 388-38 84 10 149 1 212-43v110H0Z"/></svg></main></body></html>';
   return HtmlService.createHtmlOutput(html).getBlob().getAs(MimeType.PDF).setName(invoice.number + '.pdf');
 }

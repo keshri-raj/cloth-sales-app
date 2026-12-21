@@ -52,7 +52,7 @@ fun financeTotals(entries: List<FinanceEntry>): FinanceTotals {
     fun net(value: (FinanceEntry) -> Double): Double =
         BigDecimal.valueOf(sum(deposits, value)).subtract(BigDecimal.valueOf(sum(outflows, value))).add(BigDecimal.valueOf(sum(transfers, value))).toDouble()
     return FinanceTotals(
-        sum(deposits) { it.amount }, sum(expenses) { it.amount }, sum(outflows) { it.paid },
+        sum(deposits) { it.amount }, sum(entries.filter { it.type == "EXPENSE" || it.type == "GIFT_EXPENSE" }) { it.amount }, sum(outflows) { it.paid },
         sum(expenses) { it.due }, net { it.cash }, net { it.bank }, net { it.unallocated }
     )
 }

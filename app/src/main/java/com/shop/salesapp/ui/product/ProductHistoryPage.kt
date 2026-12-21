@@ -61,7 +61,7 @@ fun ProductHistoryPage(
     }
     val cutoff = if (days > 0) LocalDate.now(ZoneId.of("Asia/Kolkata")).minusDays(days.toLong() - 1).toString() else ""
     val visible = events.filter {
-        (filter == "all" || (filter == "sale" && it.type == "sale") ||
+        (filter == "all" || (filter == "sale" && it.type == "sale") || (filter == "gift" && it.type == "gift") ||
             (filter == "restock" && it.type in setOf("restock", "opening")) || (filter == "price" && it.type == "price")) &&
             (cutoff.isEmpty() || (it.date.isNotEmpty() && it.date >= cutoff))
     }
@@ -70,7 +70,7 @@ fun ProductHistoryPage(
         Text("${product.name} · ${formatQuantity(product.stock)} ${unitShort(product.quantityUnit())}",
             color = Muted, fontSize = 15.sp)
         Row(Modifier.fillMaxWidth().padding(top = 10.dp).horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            listOf("all" to tr("All", "सभी"), "sale" to tr("Sales", "बिक्री"),
+            listOf("all" to tr("All", "सभी"), "sale" to tr("Sales", "बिक्री"), "gift" to tr("Gifts", "उपहार"),
                 "restock" to tr("Restock", "री-स्टॉक"), "price" to tr("Price changes", "कीमत बदलाव")).forEach { (value, label) ->
                 FilterChip(selected = filter == value, onClick = { filter = value }, label = { Text(label) })
             }
@@ -100,9 +100,10 @@ fun ProductHistoryPage(
                 Modifier.padding(12.dp), color = Muted)
             else -> LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp), contentPadding = PaddingValues(bottom = 16.dp)) {
                 items(visible, key = { it.id }) { event ->
-                    val sale = event.type == "sale"
+                    val sale = event.type in setOf("sale", "gift")
                     val label = when (event.type) {
                         "sale" -> tr("Sold", "बिका")
+                        "gift" -> tr("Gift", "उपहार")
                         "restock" -> tr("Restocked", "री-स्टॉक")
                         "opening" -> tr("Opening stock", "शुरुआती स्टॉक")
                         "price" -> tr("Price changed", "कीमत बदली")

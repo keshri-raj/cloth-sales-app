@@ -289,6 +289,9 @@ internal fun SalesApp(operationScope: CoroutineScope) {
     var customerSearching by remember { mutableStateOf(false) }
     var customerMatches by remember { mutableStateOf<List<ShopCustomer>>(emptyList()) }
     var paymentMode by remember { mutableStateOf("") }
+    var giftCategory by remember { mutableStateOf("") }
+    var giftReason by remember { mutableStateOf("") }
+    var giftRequestId by remember { mutableStateOf("") }
     var editingInvoiceNumber by remember { mutableStateOf<String?>(null) }
     var creditAmountReceived by remember { mutableStateOf("") }
     var creditPaymentMethod by remember { mutableStateOf("") }
@@ -498,6 +501,7 @@ internal fun SalesApp(operationScope: CoroutineScope) {
                 items = cart.toList(),
                 customerConfirmed = customerExists == true,
                 paymentMode = paymentMode,
+                giftCategory = giftCategory, giftReason = giftReason, giftRequestId = giftRequestId,
                 discountValue = billDiscountValue,
                 discountEnabled = billDiscountEnabled,
                 miscellaneousExtraValue = billMiscellaneousExtraValue,
@@ -605,6 +609,9 @@ internal fun SalesApp(operationScope: CoroutineScope) {
         customerExists = (matchedCustomer != null || draft?.customerConfirmed == true) && customerName.isNotBlank() && normalizedDraftPhone.length >= 8
         customerMatches = emptyList()
         paymentMode = draft?.paymentMode.orEmpty()
+        giftCategory = draft?.giftCategory.orEmpty()
+        giftReason = draft?.giftReason.orEmpty()
+        giftRequestId = draft?.giftRequestId.orEmpty()
         billDiscountValue = draft?.discountValue.orEmpty()
         billDiscountEnabled = draft?.discountEnabled ?: false
         billMiscellaneousExtraValue = draft?.miscellaneousExtraValue.orEmpty()
@@ -685,7 +692,7 @@ internal fun SalesApp(operationScope: CoroutineScope) {
 
     LaunchedEffect(
         screen, customerName, customerPhone, customerEmail, customerAddress, customerExists, cart.toList(),
-        paymentMode, billDiscountValue, billDiscountEnabled, billMiscellaneousExtraValue, billMiscellaneousExtraEnabled, creditAmountReceived, creditPaymentMethod,
+        paymentMode, giftCategory, giftReason, giftRequestId, billDiscountValue, billDiscountEnabled, billMiscellaneousExtraValue, billMiscellaneousExtraEnabled, creditAmountReceived, creditPaymentMethod,
         productName, productSizeVariant, productCategory, sellingPrice, unitCost, openingStock,
         fractionalQuantity, productUnit, productPricingUnit, productImageBase64, createdQrSku, variantSourceSku
     ) {
@@ -1590,8 +1597,8 @@ internal fun SalesApp(operationScope: CoroutineScope) {
         }
     }
 
-    LaunchedEffect(screen, idToken, api.isConfigured) {
-        if (screen !in setOf(Screen.Bills, Screen.Payments, Screen.Finance, Screen.CollectPayment) || idToken == null || !api.isConfigured) return@LaunchedEffect
+    LaunchedEffect(screen, idToken, api.isConfigured, isAdministrator) {
+        if ((screen !in setOf(Screen.Bills, Screen.Payments, Screen.Finance, Screen.CollectPayment) && !(screen == Screen.Home && isAdministrator)) || idToken == null || !api.isConfigured) return@LaunchedEffect
         val token = idToken ?: return@LaunchedEffect
         while (true) {
             if (!billsLoading) {
@@ -1887,7 +1894,21 @@ internal fun SalesApp(operationScope: CoroutineScope) {
                         restoreBillDraft()
                         navigateTo(Screen.Bill)
                     },
-                    onMakePayment = { navigateTo(Screen.CollectPayment) },
+                    onMakePayment = {
+                        collectCustomerSearch = ""
+                        collectContactName = ""
+                        collectContactPhone = ""
+                        navigateTo(Screen.CollectPayment)
+                    },
+                    onProcurement = if (isAdministrator) ({ navigateTo(Screen.Procurement) }) else null,
+                    customerDue = bills.filter { !it.isVoided && it.due > 0 }.sumOf { it.due },
+                    customerCount = bills.filter { !it.isVoided && it.due > 0 }.map { CustomerCache.normalizePhone(it.phone) }.distinct().size,
+                    customerDuesLoading = billsLoading,
+                    loadFinanceCache = { FinanceStore.load(context) },
+                    loadFinanceEntries = {
+                        val token = idToken ?: error("Sign in to view Finance.")
+                        withContext(Dispatchers.IO) { api.financeEntries(token) }.also { FinanceStore.save(context, it) }
+                    },
                     onCatalog = { selectedTab = 2; navigateTo(Screen.Catalog) },
                     onAddProduct = {
                         restoreNewClothDraft()
@@ -2241,6 +2262,7 @@ internal fun SalesApp(operationScope: CoroutineScope) {
                             persistCurrentDraft()
                             dismissKeyboard()
                             orderMode = toOrder
+                            giftCategory = ""; giftReason = ""; giftRequestId = ""
                             screen = if (toOrder) Screen.PlaceOrder else Screen.Bill
                             paymentMode = ""
                             splitCashAmount = ""
@@ -2256,6 +2278,20 @@ internal fun SalesApp(operationScope: CoroutineScope) {
                         }
                     },
                     editingExistingBill = screen == Screen.Bill && editingInvoiceNumber != null,
+                    giftEnabled = isAdministrator,
+                    giftCategory = giftCategory,
+                    giftReason = giftReason,
+                    onGiftChange = { category, reason ->
+                        if (category.isBlank()) giftRequestId = ""
+                        else if (giftRequestId.isBlank()) giftRequestId = java.util.UUID.randomUUID().toString()
+                        giftCategory = category
+                        giftReason = reason
+                        paymentMode = ""
+                        splitCashAmount = ""; splitUpiAmount = ""; splitCardAmount = ""; splitWalletAmount = ""
+                        creditAmountReceived = ""; creditPaymentMethod = ""
+                        billDiscountValue = ""; billDiscountEnabled = false
+                        billMiscellaneousExtraValue = ""; billMiscellaneousExtraEnabled = false
+                    },
                     customerName = customerName,
                     customerPhone = customerPhone,
                     customerEmail = customerEmail,
@@ -2455,10 +2491,15 @@ internal fun SalesApp(operationScope: CoroutineScope) {
                         else if (!savingInvoice) {
                             val invoiceCustomer = ShopCustomer("", customerName, customerPhone, customerEmail)
                             val invoiceAddress = customerAddress
-                            val paymentParts = mapOf("Cash" to splitCashAmount, "UPI" to splitUpiAmount, "Card" to splitCardAmount, "Wallet" to splitWalletAmount)
+                            val gift = giftCategory.isNotBlank() && isAdministrator
+                            val selectedGiftCategory = giftCategory
+                            val selectedGiftReason = giftReason
+                            val selectedGiftRequestId = giftRequestId
+                            val paymentParts = if (gift) emptyMap() else mapOf("Cash" to splitCashAmount, "UPI" to splitUpiAmount, "Card" to splitCardAmount, "Wallet" to splitWalletAmount)
                                 .mapNotNull { (method, amount) -> amount.toIntOrNull()?.takeIf { it > 0 }?.let { method to it } }
                                 .toMap()
                             val invoicePayment = when {
+                                gift -> "Gift"
                                 paymentMode == "Credit" -> "Credit"
                                 paymentParts.size > 1 -> "Split"
                                 else -> paymentParts.keys.singleOrNull() ?: "Cash"
@@ -2473,12 +2514,12 @@ internal fun SalesApp(operationScope: CoroutineScope) {
                                     withContext(Dispatchers.IO) {
                                         val subtotal = invoiceItems.sumOf { cartLineAmount(it) }
                                         val allItemsAtCost = invoiceItems.isNotEmpty() && invoiceItems.all { it.sellAtCost }
-                                        val discountInput = if (allItemsAtCost) 0.0 else billDiscountValue.toDoubleOrNull() ?: 0.0
+                                        val discountInput = if (gift || allItemsAtCost) 0.0 else billDiscountValue.toDoubleOrNull() ?: 0.0
                                         val discountAmount = discountInput.roundToInt()
-                                        val miscellaneousExtra = if (billMiscellaneousExtraEnabled) billMiscellaneousExtraValue.toIntOrNull() ?: 0 else 0
+                                        val miscellaneousExtra = if (!gift && billMiscellaneousExtraEnabled) billMiscellaneousExtraValue.toIntOrNull() ?: 0 else 0
                                         val total = subtotal - discountAmount + miscellaneousExtra
-                                        val amountReceived = if (invoicePayment == "Credit") invoiceCreditAmount else total
-                                        api.createInvoice(token, invoiceCustomer.name, invoiceCustomer.phone, invoiceCustomer.email, invoiceAddress, invoicePayment, invoiceItems, amountReceived, invoicePaymentMethod, discountInput, miscellaneousExtra, paymentParts, editingInvoiceNumber)
+                                        val amountReceived = if (gift) 0 else if (invoicePayment == "Credit") invoiceCreditAmount else total
+                                        api.createInvoice(token, invoiceCustomer.name, invoiceCustomer.phone, invoiceCustomer.email, invoiceAddress, invoicePayment, invoiceItems, amountReceived, invoicePaymentMethod, discountInput, miscellaneousExtra, paymentParts, editingInvoiceNumber, selectedGiftCategory, selectedGiftReason, selectedGiftRequestId)
                                     }
                                 }.onSuccess { created ->
                                     dismissKeyboard()
@@ -2528,9 +2569,10 @@ internal fun SalesApp(operationScope: CoroutineScope) {
                                     latestPdfUrl = ""
                                     latestInvoice = newBill
                                     syncProductsFromShop(showSuccess = false)
-                                    message = if (editingInvoiceNumber != null) "Bill updated successfully." else "Bill saved successfully."
+                                    message = if (gift) "Gift bill saved successfully." else if (editingInvoiceNumber != null) "Bill updated successfully." else "Bill saved successfully."
                                     editingInvoiceNumber = null
                                     BillFormDraftCache.clear(context)
+                                    giftCategory = ""; giftReason = ""; giftRequestId = ""
                                     cart.clear()
                                     customerName = ""
                                     customerPhone = ""
@@ -2559,6 +2601,7 @@ internal fun SalesApp(operationScope: CoroutineScope) {
                     onClear = {
                         if (screen == Screen.PlaceOrder) OrderFormDraftCache.clear(context)
                         else BillFormDraftCache.clear(context)
+                        giftCategory = ""; giftReason = ""; giftRequestId = ""
                         cart.clear()
                         customerName = ""
                         customerPhone = ""
@@ -2595,6 +2638,7 @@ internal fun SalesApp(operationScope: CoroutineScope) {
                     requests = billDeletionRequests,
                     onRequestDeletion = { bill -> requestEntryDeletion("BILL", bill.number, "${bill.number} · ${bill.customerName} · ₹${bill.total}") },
                     onEditBill = { bill ->
+                        giftCategory = ""; giftReason = ""; giftRequestId = ""
                         val rows = bill.items.filterNot { it.voided }
                         cart.clear()
                         rows.forEach { line ->

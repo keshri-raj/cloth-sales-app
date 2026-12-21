@@ -240,3 +240,70 @@ test('finance transfer preserves net funds, records collection and refund, and s
   assert.equal(settled.balance, 800);
   assert.equal(settled.due, 20);
 });
+
+test('gift bill issues FIFO stock with one non-cash expense and no payment', () => {
+  const f = fixture();
+  f.tables.Customers = { title: 'Customers', rows: [{ _rowNumber: 2, 'Customer ID': 'C-1', 'Customer Name': 'Staff member', Phone: '0000000001' }] };
+  f.tables['Sales Invoices'] = { title: 'Sales Invoices', rows: [], headers: [] };
+  f.ctx.ensurePaymentsSheet_ = () => {};
+  f.ctx.ensureSalesReturnsSheet_ = () => {};
+  f.ctx.ensureColumns_ = () => {};
+  f.ctx.invoiceNumber_ = () => 'GIFT-TEST';
+  f.ctx.dateSerial_ = () => 46375;
+  const payload = {
+    customer: { name: 'Staff member', phone: '0000000001' },
+    paymentMode: 'Gift', giftCategory: 'Staff gift', giftReason: 'Festival', giftRequestId: 'gift-1',
+    amountReceived: 0, payments: [], discountValue: 0, miscellaneousExtra: 0,
+    items: [{ sku: 'A', unit: 'PIECE', pricingUnit: 'PIECE', quantity: 1, unitPrice: 150 }]
+  };
+  const result = f.ctx.createInvoice_({}, payload, 'admin');
+  assert.equal(result.total, 0);
+  assert.equal(result.paid, 0);
+  assert.equal(result.due, 0);
+  assert.equal(result.paymentMode, 'Gift');
+  const transaction = f.transaction();
+  assert.equal(transaction.rows.filter(row => row.title === 'Payments').length, 0);
+  const line = transaction.rows.find(row => row.title === 'Sales Items').record;
+  assert.equal(line['Unit Price'], 0);
+  assert.equal(line.COGS, 100);
+  assert.equal(line['Gross Profit'], 0);
+  const expense = transaction.rows.find(row => row.title === 'Finance Entries').record;
+  assert.equal(expense.Type, 'GIFT_EXPENSE');
+  assert.equal(expense.Amount, 100);
+  assert.equal(expense['Paid Amount'], 0);
+  assert.equal(expense['Due Amount'], 0);
+  assert.equal(expense['Cash Amount'], 0);
+  assert.equal(expense['Bank Amount'], 0);
+  assert.equal(expense.Reference, result.invoiceNumber);
+  assert.equal(transaction.cells.find(cell => cell.header === 'Remaining Quantity').value, 9);
+  f.tables['Finance Entries'].rows.push(expense);
+  const totals = f.ctx.financeOverview_({}).totals;
+  assert.equal(totals.expenses, 100);
+  assert.equal(totals.balance, 0);
+  assert.equal(totals.due, 0);
+  f.ctx.listBills_ = () => [{ invoiceNumber: 'GIFT-TEST', phone: '0000000001', voided: false, total: 0 }];
+  assert.equal(f.ctx.createInvoice_({}, payload, 'admin').invoiceNumber, 'GIFT-TEST');
+  assert.throws(() => f.ctx.createInvoice_({}, { ...payload, amountReceived: 100 }, 'admin'), /no payment/);
+
+  // Apply saved rows and stock movements to the test fixture, then exercise
+  // the production bill-cancellation path against those exact records.
+  const invoicePlan = transaction.rows.find(row => row.title === 'Sales Invoices');
+  const itemPlan = transaction.rows.find(row => row.title === 'Sales Items');
+  const expensePlan = transaction.rows.find(row => row.title === 'Finance Entries');
+  f.tables['Sales Invoices'].rows.push({ ...invoicePlan.record, _rowNumber: invoicePlan.rowNumber });
+  f.tables['Sales Items'].rows.push({ ...itemPlan.record, _rowNumber: itemPlan.rowNumber });
+  expense._rowNumber = expensePlan.rowNumber;
+  f.tables['Inventory Batches'].rows[0]['Remaining Quantity'] = 9;
+  f.tables.Inventory.rows[0]['Current Stock'] = 9;
+  f.ctx.ensureColumn_ = () => {};
+  f.ctx.isCancellationWithinDays_ = () => true;
+  f.ctx.applyDeletionRequest_({}, ['BILL', result.invoiceNumber, '2026-12-19'], { 'Record Type': 0, 'Record ID': 1, 'Created At': 2 });
+  const cancelled = f.transaction();
+  assert.equal(cancelled.cells.find(cell => cell.table.title === 'Inventory Batches' && cell.header === 'Remaining Quantity').value, 10);
+  assert.equal(cancelled.cells.find(cell => cell.table.title === 'Finance Entries' && cell.header === 'Type').value, 'VOIDED_GIFT');
+  assert.equal(cancelled.cells.find(cell => cell.table.title === 'Sales Invoices' && cell.header === 'Status').value, 'VOIDED');
+  assert.equal(cancelled.cells.find(cell => cell.table.title === 'Sales Items' && cell.header === 'Status').value, 'VOIDED');
+  expense.Type = 'VOIDED_GIFT';
+  assert.equal(f.ctx.financeOverview_({}).totals.expenses, 0);
+  assert.equal(f.ctx.financeOverview_({}).totals.balance, 0);
+});

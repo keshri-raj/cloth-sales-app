@@ -1,6 +1,7 @@
 package com.shop.salesapp.data.local
 
 import androidx.room.Room
+import androidx.room.RoomDatabase
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import org.json.JSONArray
@@ -17,7 +18,7 @@ class LocalDatabaseTest {
     @Test fun billWithMeasuredItemAndFourTendersSurvivesReopen() {
         val name = "bill-test-${java.util.UUID.randomUUID()}"
         try {
-            Room.databaseBuilder(context, BillDatabase::class.java, name).build().use { db ->
+            Room.databaseBuilder(context, BillDatabase::class.java, name).build().useDatabase { db ->
                 val header = BillRow(
                     "INV-QA", "2026-12-18", "Test", "0000000001", 130, "Split", "",
                     130, 0, false, 130, 0, 0, 0, 0, 0
@@ -29,7 +30,7 @@ class LocalDatabaseTest {
                 val tenders = mapOf("Cash" to 50, "UPI" to 40, "Card" to 20, "Wallet" to 20)
                 db.bills().replace(listOf(header), listOf(item), tenders.map { BillTenderRow("INV-QA", it.key, it.value) })
             }
-            Room.databaseBuilder(context, BillDatabase::class.java, name).build().use { db ->
+            Room.databaseBuilder(context, BillDatabase::class.java, name).build().useDatabase { db ->
                 val dao = db.bills()
                 assertTrue(dao.imported())
                 assertEquals(130, dao.headers().single().total)
@@ -46,7 +47,7 @@ class LocalDatabaseTest {
     }
 
     @Test fun customerSnapshotReplacesRowsWithoutResettingImportMarker() {
-        Room.inMemoryDatabaseBuilder(context, CustomerDatabase::class.java).build().use { db ->
+        Room.inMemoryDatabaseBuilder(context, CustomerDatabase::class.java).build().useDatabase { db ->
             val dao = db.customers()
             assertFalse(dao.imported())
             dao.replace(listOf(CustomerRow("0000000001", "QA", "Original", "0000000001", "", "Retail", 0)))
@@ -63,5 +64,13 @@ class LocalDatabaseTest {
         assertTrue(migrateBillCacheSchema(bills))
         assertEquals(0.5, item.getDouble("measureQuantity"), 0.0)
         assertFalse(migrateBillCacheSchema(bills))
+    }
+}
+
+private inline fun <T : RoomDatabase, R> T.useDatabase(block: (T) -> R): R {
+    return try {
+        block(this)
+    } finally {
+        close()
     }
 }

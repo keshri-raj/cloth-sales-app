@@ -32,4 +32,16 @@ class FinanceTest {
         assertEquals(300.0, totals.bank, 0.0)
         assertEquals(20.0, totals.due, 0.0)
     }
+    @Test fun giftExpensesDoNotReduceRecordedFundsOrCreatePayables() {
+        val entries = listOf(
+            FinanceEntry("D", "", "DEPOSIT", "Capital investment", 500.0, 500.0, 0.0, "Cash", "", "", 500.0, 0.0, 0.0),
+            FinanceEntry("G", "", "GIFT_EXPENSE", "Staff gift", 100.0, 0.0, 0.0, "Non-cash", "", "GIFT-1", 0.0, 0.0, 0.0)
+        )
+        val totals = financeTotals(entries)
+        assertEquals(100.0, totals.expenses, 0.0)
+        assertEquals(500.0, totals.cash, 0.0)
+        assertEquals(500.0, totals.balance, 0.0)
+        assertEquals(0.0, totals.due, 0.0)
+        assertEquals(0.0, totals.paidExpenses, 0.0)
+    }
 }

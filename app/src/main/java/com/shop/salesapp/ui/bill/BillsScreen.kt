@@ -146,7 +146,8 @@ fun BillsScreen(
             (searchDigits.isNotBlank() && CustomerCache.normalizePhone(it.phone).contains(searchDigits))
     }
     val visibleBills = when (statusFilter) {
-        "Paid" -> searchedBills.filter { !it.isVoided && it.due <= 0 }
+        "Paid" -> searchedBills.filter { !it.isVoided && it.due <= 0 && it.paymentMode != "Gift" }
+        "Gift" -> searchedBills.filter { !it.isVoided && it.paymentMode == "Gift" }
         "Due" -> searchedBills.filter { !it.isVoided && it.due > 0 }
         "Cancelled" -> searchedBills.filter { it.isVoided }
         else -> searchedBills
@@ -167,7 +168,7 @@ fun BillsScreen(
         )
         Spacer(Modifier.height(14.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            listOf("All", "Paid", "Due", "Cancelled").forEach { filter ->
+            listOf("All", "Paid", "Due", "Gift", "Cancelled").forEach { filter ->
                 val selected = statusFilter == filter
                 Surface(
                     modifier = Modifier.weight(1f).height(46.dp).clickable { statusFilter = filter },
@@ -176,7 +177,7 @@ fun BillsScreen(
                     border = if (selected) null else BorderStroke(1.dp, Color(0xFFB9C1CC))
                 ) {
                     Box(Modifier.padding(horizontal = 4.dp), contentAlignment = Alignment.Center) {
-                        Text(tr(filter, when (filter) { "Paid" -> "चुका हुआ"; "Due" -> "बाकी"; "Cancelled" -> "रद्द"; else -> "सभी" }), color = Ink, fontSize = 13.sp, fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium)
+                        Text(tr(filter, when (filter) { "Paid" -> "चुका हुआ"; "Due" -> "बाकी"; "Cancelled" -> "रद्द"; "Gift" -> "उपहार"; else -> "सभी" }), color = Ink, fontSize = 13.sp, fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium)
                     }
                 }
             }
@@ -201,9 +202,10 @@ fun BillsScreen(
         LazyColumn(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(10.dp), contentPadding = PaddingValues(bottom = 18.dp)) {
             if (isAdministrator) item { AdminDeletionRequestsSection("BILL", requests, onReviewRequest) }
             itemsIndexed(visibleBills, key = { index, bill -> "bill:$index:${bill.number}" }) { _, bill ->
-                val paid = bill.due <= 0 && !bill.isVoided
-                val statusColor = when { bill.isVoided -> Color(0xFFB3261E); paid -> Color(0xFF188038); else -> Color(0xFFB05A00) }
-                val statusBackground = when { bill.isVoided -> Color(0xFFFFE7E5); paid -> Color(0xFFE0F2E3); else -> Color(0xFFFFF0D9) }
+                val gift = bill.paymentMode == "Gift"
+                val paid = bill.due <= 0 && !bill.isVoided && !gift
+                val statusColor = when { bill.isVoided -> Color(0xFFB3261E); gift -> Color(0xFF0B6B63); paid -> Color(0xFF188038); else -> Color(0xFFB05A00) }
+                val statusBackground = when { bill.isVoided -> Color(0xFFFFE7E5); gift -> Color(0xFFE0F2E3); paid -> Color(0xFFE0F2E3); else -> Color(0xFFFFF0D9) }
                 Card(
                     onClick = { selectedBillDetails = bill },
                     shape = RoundedCornerShape(18.dp),
@@ -230,7 +232,7 @@ fun BillsScreen(
                                         Row(Modifier.padding(horizontal = 8.dp, vertical = 5.dp), verticalAlignment = Alignment.CenterVertically) {
                                             if (paid) Icon(Icons.Rounded.CheckCircle, null, tint = statusColor, modifier = Modifier.size(16.dp))
                                             Text(
-                                                when { bill.isVoided -> tr("CANCELLED", "रद्द"); paid -> tr("PAID", "चुका"); else -> tr("DUE", "बाकी") },
+                                                when { bill.isVoided -> tr("CANCELLED", "रद्द"); gift -> tr("GIFT", "उपहार"); paid -> tr("PAID", "चुका"); else -> tr("DUE", "बाकी") },
                                                 modifier = Modifier.padding(start = if (paid) 4.dp else 0.dp),
                                                 color = statusColor,
                                                 fontSize = 12.sp,
@@ -240,13 +242,14 @@ fun BillsScreen(
                                     }
                                     Text("₹${bill.total}", modifier = Modifier.padding(top = 5.dp), fontSize = 21.sp, fontWeight = FontWeight.Bold, color = statusColor)
                                     if (bill.isVoided) Text(tr("Wrong entry", "गलत प्रविष्टि"), fontSize = 10.sp, fontWeight = FontWeight.SemiBold, color = statusColor)
+                                    else if (gift) Text(tr("₹0 payable", "₹0 देय"), fontSize = 11.sp, color = statusColor)
                                     else if (!paid) Text(tr("₹${bill.due} due", "₹${bill.due} बाकी"), fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = statusColor)
                                 }
                             }
                             Spacer(Modifier.height(10.dp))
                             Divider(color = Color(0xFFE5E8E9))
                             Row(Modifier.fillMaxWidth().height(48.dp), verticalAlignment = Alignment.CenterVertically) {
-                                IconButton(onClick = { billToEdit = bill }, enabled = !bill.isVoided && isWithinBillCancellationWindow(bill.date), modifier = Modifier.weight(0.45f)) {
+                                IconButton(onClick = { billToEdit = bill }, enabled = !bill.isVoided && !gift && isWithinBillCancellationWindow(bill.date), modifier = Modifier.weight(0.45f)) {
                                     Icon(Icons.Rounded.Edit, contentDescription = tr("Edit bill", "बिल संपादित करें"), tint = if (bill.isVoided) Muted else Ink, modifier = Modifier.size(26.dp))
                                 }
                                 IconButton(onClick = { onOpenPdf(bill) }, enabled = !bill.isVoided, modifier = Modifier.weight(0.45f)) {
@@ -329,7 +332,7 @@ fun BillsScreen(
                                     Row(verticalAlignment = Alignment.CenterVertically) {
                                         Text("${index + 1}. ${line.name}", color = Ink, fontSize = 16.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
                                         if (line.voided) Text(tr("VOIDED", "रद्द"), color = Color(0xFFB3261E), fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                                        else if (line.lineId > 0 && remainingQuantity > 0.0001) {
+                                        else if (bill.paymentMode != "Gift" && line.lineId > 0 && remainingQuantity > 0.0001) {
                                             IconButton(
                                                 onClick = {
                                                     returnTarget = bill to line

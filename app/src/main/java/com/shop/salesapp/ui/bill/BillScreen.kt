@@ -2,7 +2,11 @@ package com.shop.salesapp.ui.bill
 
 import com.shop.salesapp.ui.model.validPaymentDistribution
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
@@ -39,6 +43,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Redeem
 import androidx.compose.material.icons.automirrored.rounded.ReceiptLong
 import androidx.compose.material.icons.rounded.AccountCircle
 import androidx.compose.material.icons.rounded.AccountBalanceWallet
@@ -86,6 +91,7 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
@@ -129,6 +135,9 @@ import com.shop.salesapp.ui.theme.tr
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
+import kotlin.math.sin
+import kotlin.math.cos
+import kotlin.math.PI
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -362,6 +371,10 @@ fun BillScreen(
     orderMode: Boolean,
     onModeChange: (Boolean) -> Unit,
     editingExistingBill: Boolean,
+    giftEnabled: Boolean,
+    giftCategory: String,
+    giftReason: String,
+    onGiftChange: (String, String) -> Unit,
     customerName: String,
     customerPhone: String,
     customerEmail: String,
@@ -420,6 +433,11 @@ fun BillScreen(
     var selectedProductDetails by remember { mutableStateOf<Product?>(null) }
     var showNewCustomerDialog by remember { mutableStateOf(false) }
     var showDiscountDialog by remember { mutableStateOf(false) }
+    val giftMode = giftEnabled && giftCategory.isNotBlank() && !orderMode
+    var showGiftDialog by remember { mutableStateOf(false) }
+    var showGiftCelebration by remember { mutableStateOf(false) }
+    var giftCategoryDraft by remember { mutableStateOf("Staff gift") }
+    var giftReasonDraft by remember { mutableStateOf("") }
     var showPremiumConfirmation by remember { mutableStateOf(false) }
     var showPremiumCelebration by remember { mutableStateOf(false) }
     var discountDraft by remember { mutableStateOf("") }
@@ -512,8 +530,8 @@ fun BillScreen(
         )
     val canApplyDiscount = cart.isNotEmpty() && !billWideAtCost && maxDiscount > 0
     val validCartQuantityAndPrice = cart.all {
-        validCartQuantity(it, enforceStock = !orderMode) && (orderMode || validCartPriceQuantity(it)) && it.unitPrice > 0 &&
-            (orderMode || (it.unitPrice >= it.product.costPrice && (!it.sellAtCost || it.unitPrice == it.product.costPrice)))
+        validCartQuantity(it, enforceStock = !orderMode) && (orderMode || validCartPriceQuantity(it)) && (giftMode || it.unitPrice > 0) &&
+            (giftMode || orderMode || (it.unitPrice >= it.product.costPrice && (!it.sellAtCost || it.unitPrice == it.product.costPrice)))
     }
     val validCart = cart.isNotEmpty() && validCartQuantityAndPrice
     val customerReady = customerPhone.isNotBlank() && customerExists != null && !customerSearching &&
@@ -665,7 +683,7 @@ fun BillScreen(
         modifier = Modifier.fillMaxSize().padding(horizontal = 14.dp),
         contentPadding = PaddingValues(
             top = 8.dp,
-            bottom = if (keyboardVisible) 24.dp else if (!orderMode && cart.isNotEmpty()) {
+            bottom = if (keyboardVisible) 24.dp else if (giftMode) 180.dp else if (!orderMode && cart.isNotEmpty()) {
                 when {
                     !paymentStepOpen -> 120.dp
                     isCredit && hasCreditPaymentReceived -> 360.dp
@@ -678,15 +696,27 @@ fun BillScreen(
       ) {
         item {
             ScreenHeader(
-                if (orderMode) tr("Place an order", "ऑर्डर भेजें") else if (editingExistingBill) tr("Edit bill", "बिल संपादित करें") else tr("New bill", "नया बिल"),
+                if (orderMode) tr("Place an order", "ऑर्डर भेजें") else if (editingExistingBill) tr("Edit bill", "बिल संपादित करें") else if (giftMode) tr("Gift bill", "उपहार बिल") else tr("New bill", "नया बिल"),
                 onBack,
                 onClear = if (editingExistingBill) null else ({ showClearConfirmation = true }),
-                clearEnabled = !editingExistingBill && !saving && (customerName.isNotBlank() || customerPhone.isNotBlank() || customerEmail.isNotBlank() ||
+                clearAsIcon = true,
+                trailingAction = if (giftEnabled && !orderMode && !editingExistingBill) ({
+                    IconButton(onClick = {
+                        giftCategoryDraft = giftCategory.ifBlank { "Staff gift" }
+                        giftReasonDraft = giftReason
+                        showGiftCelebration = true
+                        showGiftDialog = true
+                    }, enabled = !saving, modifier = Modifier.size(44.dp)) {
+                        Icon(Icons.Rounded.Redeem, contentDescription = tr("Gift bill", "उपहार बिल"),
+                            tint = if (giftMode) Color(0xFF0B6B63) else Ink, modifier = Modifier.size(26.dp))
+                    }
+                }) else null,
+                clearEnabled = !editingExistingBill && !saving && (giftMode || customerName.isNotBlank() || customerPhone.isNotBlank() || customerEmail.isNotBlank() ||
                     customerAddress.isNotBlank() || cart.isNotEmpty() || paymentMode.isNotBlank() ||
                     discountValue.isNotBlank() || miscellaneousExtraValue.isNotBlank() || creditAmountReceived != "0" || creditPaymentMethod.isNotBlank()
                 ),
                 premiumActive = billWideAtCost,
-                premiumEnabled = canSellAllAtCost || billWideAtCost,
+                premiumEnabled = !giftMode && (canSellAllAtCost || billWideAtCost),
                 onPremiumClick = if (orderMode) null else ({
                     if (billWideAtCost) onSellAllAtCost(false) else showPremiumConfirmation = true
                 })
@@ -1088,7 +1118,7 @@ fun BillScreen(
                 }
             }
         }
-        if (!orderMode && customerReady && cart.isNotEmpty()) item(key = "bill.discount") {
+        if (!orderMode && !giftMode && customerReady && cart.isNotEmpty()) item(key = "bill.discount") {
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Surface(
                     modifier = Modifier.fillMaxWidth(),
@@ -1188,7 +1218,24 @@ fun BillScreen(
           Modifier.align(Alignment.BottomCenter).fillMaxWidth().background(Paper).padding(horizontal = 14.dp, vertical = 8.dp),
           verticalArrangement = Arrangement.spacedBy(5.dp)
       ) {
-          if (!orderMode && cart.isNotEmpty()) {
+          if (giftMode && customerReady && cart.isNotEmpty()) {
+              Surface(shape = RoundedCornerShape(14.dp), color = Color(0xFFE5F3EF), modifier = Modifier.fillMaxWidth()) {
+                  Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                      Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                          Text(giftCategory, color = Ink, fontWeight = FontWeight.Bold)
+                          Text(tr("Amount payable ₹0", "देय राशि ₹0"), color = Color(0xFF0B6B63), fontWeight = FontWeight.Bold)
+                      }
+                      if (giftReason.isNotBlank()) Text(giftReason, color = Muted, fontSize = 13.sp)
+                  }
+              }
+              Button(onClick = onSave, enabled = !saving && connected && customerReady && validCart,
+                  modifier = Modifier.fillMaxWidth().height(58.dp), shape = RoundedCornerShape(16.dp)) {
+                  if (saving) CircularProgressIndicator(Modifier.size(22.dp), color = Color.White)
+                  else Icon(Icons.Rounded.Redeem, null)
+                  Spacer(Modifier.width(8.dp))
+                  Text(tr("Create gift bill", "उपहार बिल बनाएँ"), fontWeight = FontWeight.Bold, fontSize = 19.sp)
+              }
+          } else if (!giftMode && !orderMode && cart.isNotEmpty()) {
               if (!paymentStepOpen) {
                   Button(
                       onClick = {
@@ -1361,7 +1408,7 @@ fun BillScreen(
               }
               }
           }
-          if (orderMode || paymentStepOpen) {
+          if (!giftMode && (orderMode || paymentStepOpen)) {
               Text(submitHint, Modifier.padding(horizontal = 4.dp), fontSize = 13.sp, color = if (canSubmit) Teal else Muted, maxLines = 1)
               Button(
                   onClick = {
@@ -1379,6 +1426,61 @@ fun BillScreen(
           }
       }
       if (showPremiumCelebration) PremiumCelebrationOverlay()
+      if (showGiftCelebration) GiftCelebrationOverlay { showGiftCelebration = false }
+    }
+    if (showGiftDialog) {
+        AlertDialog(
+            onDismissRequest = { showGiftDialog = false },
+            title = {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    val reveal = remember { Animatable(0f) }
+                    LaunchedEffect(Unit) {
+                        reveal.animateTo(1f, tween(420, easing = FastOutSlowInEasing))
+                    }
+                    Surface(shape = RoundedCornerShape(16.dp), color = Color(0xFFE5F3EF), modifier = Modifier.size(52.dp)) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(Icons.Rounded.Redeem, contentDescription = null, tint = Color(0xFF0B6B63),
+                                modifier = Modifier.size(33.dp).graphicsLayer {
+                                    val scale = 0.55f + 0.45f * reveal.value + 0.2f * sin(reveal.value * PI).toFloat()
+                                    scaleX = scale
+                                    scaleY = scale
+                                    rotationZ = -18f * (1f - reveal.value)
+                                })
+                        }
+                    }
+                    Text(tr("Gift bill", "उपहार बिल"), color = Ink, fontWeight = FontWeight.Bold)
+                }
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf("Staff gift", "Promotional gift", "Other gift").forEach { category ->
+                        Row(Modifier.fillMaxWidth().clickable { giftCategoryDraft = category }, verticalAlignment = Alignment.CenterVertically) {
+                            androidx.compose.material3.RadioButton(selected = giftCategoryDraft == category, onClick = { giftCategoryDraft = category })
+                            Text(category, color = Ink)
+                        }
+                    }
+                    if (giftCategoryDraft == "Other gift") {
+                        OutlinedTextField(giftReasonDraft, { giftReasonDraft = it.take(200) }, Modifier.fillMaxWidth(),
+                            label = { Text(tr("Reason (optional)", "कारण (वैकल्पिक)")) })
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    if (billWideAtCost) onSellAllAtCost(false)
+                    onGiftChange(giftCategoryDraft, if (giftCategoryDraft == "Other gift") giftReasonDraft.trim() else "")
+                    showGiftDialog = false
+                    paymentStepOpen = false
+                    showPaymentDistributionDialog = false
+                }) { Text(tr("Continue", "जारी रखें")) }
+            },
+            dismissButton = {
+                TextButton(onClick = {
+                    if (giftMode) onGiftChange("", "")
+                    showGiftDialog = false
+                }) { Text(if (giftMode) tr("Return to sale", "बिक्री पर लौटें") else tr("Cancel", "रद्द करें")) }
+            }
+        )
     }
     if (showPremiumConfirmation) {
         AlertDialog(
@@ -2079,6 +2181,60 @@ private fun PremiumCelebrationOverlay() {
                 fontSize = 19.sp,
                 fontWeight = FontWeight.ExtraBold
             )
+        }
+    }
+}
+
+
+@Composable
+private fun GiftCelebrationOverlay(onFinished: () -> Unit) {
+    val progress = remember { Animatable(0f) }
+    LaunchedEffect(Unit) {
+        progress.animateTo(1f, tween(durationMillis = 1900, easing = LinearEasing))
+        onFinished()
+    }
+    val elapsed = progress.value
+    val opacity = (1f - ((elapsed - 0.74f) / 0.26f).coerceIn(0f, 1f))
+    val pop = (elapsed / 0.25f).coerceIn(0f, 1f)
+    val iconScale = 0.45f + 0.55f * pop + 0.2f * sin(pop * PI).toFloat()
+    val palette = listOf(Color(0xFF0B6B63), Color(0xFFFFC107), Color(0xFFF06C4D), Color(0xFF478CDC), Color(0xFFE36AA5))
+    Box(Modifier.fillMaxSize()) {
+        Canvas(Modifier.fillMaxSize()) {
+            // Emit across the whole screen so confetti remains visible around
+            // the modal dialog, including its top, bottom, and side margins.
+            repeat(48) { index ->
+                val phase = ((elapsed - (index % 6) * 0.018f) / 0.85f).coerceIn(0f, 1f)
+                val lane = index % 12
+                val row = index / 12
+                val startX = size.width * (0.08f + lane * 0.076f)
+                val drift = sin((phase * 2f + index) * PI).toFloat() * size.width * 0.045f
+                val startY = size.height * (-0.12f + row * 0.18f)
+                val position = Offset(startX + drift, startY + size.height * phase * 0.75f)
+                val tint = palette[index % palette.size].copy(alpha = opacity)
+                val angle = (index * 0.8f + phase * 5f)
+                if (index % 3 == 0) {
+                    val length = 10.dp.toPx()
+                    drawLine(tint, position,
+                        position + Offset(cos(angle) * length, sin(angle) * length),
+                        strokeWidth = 4.dp.toPx())
+                } else {
+                    drawCircle(tint, radius = (if (index % 2 == 0) 4.dp else 5.dp).toPx(), center = position)
+                }
+            }
+        }
+        Surface(
+            modifier = Modifier.align(Alignment.TopCenter).padding(top = 74.dp).size(96.dp).graphicsLayer {
+                alpha = opacity
+                scaleX = iconScale
+                scaleY = iconScale
+                rotationZ = 12f * sin(pop * PI).toFloat()
+            },
+            shape = RoundedCornerShape(28.dp),
+            color = Color(0xFFE5F3EF)
+        ) {
+            Box(contentAlignment = Alignment.Center) {
+                Icon(Icons.Rounded.Redeem, contentDescription = null, tint = Color(0xFF0B6B63), modifier = Modifier.size(64.dp))
+            }
         }
     }
 }

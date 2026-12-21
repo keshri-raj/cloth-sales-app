@@ -55,7 +55,10 @@ internal data class BillFormDraft(
     val creditPaymentMethod: String = "",
     val splitCashAmount: String = "",
     val splitUpiAmount: String = "",
-    val splitCardAmount: String = ""
+    val splitCardAmount: String = "",
+    val giftCategory: String = "",
+    val giftReason: String = "",
+    val giftRequestId: String = ""
 )
 
 internal object OrderFormDraftCache {
@@ -252,7 +255,8 @@ internal object BillFormDraftCache {
                 creditPaymentMethod = root.optString("creditPaymentMethod"),
                 splitCashAmount = root.optString("splitCashAmount"),
                 splitUpiAmount = root.optString("splitUpiAmount"),
-                splitCardAmount = root.optString("splitCardAmount")
+                splitCardAmount = root.optString("splitCardAmount"),
+                giftCategory = root.optString("giftCategory"), giftReason = root.optString("giftReason"), giftRequestId = root.optString("giftRequestId")
             )
         }.getOrNull()
     }
@@ -308,6 +312,7 @@ internal object BillFormDraftCache {
             .put("splitCashAmount", draft.splitCashAmount)
             .put("splitUpiAmount", draft.splitUpiAmount)
             .put("splitCardAmount", draft.splitCardAmount)
+            .put("giftCategory", draft.giftCategory).put("giftReason", draft.giftReason).put("giftRequestId", draft.giftRequestId)
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString(KEY_BILL, root.toString()).apply()
     }
 

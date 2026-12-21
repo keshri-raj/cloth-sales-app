@@ -32,6 +32,7 @@ object InvoicePdfGenerator {
         require(!bill.isVoided) { "This bill has been cancelled." }
         require(bill.items.isNotEmpty()) { "Bill items are not available on this phone. Sync bills and try again." }
 
+        val gift = bill.paymentMode == "Gift"
         val document = PdfDocument()
         val output = ByteArrayOutputStream()
         var page: PdfDocument.Page? = null
@@ -51,18 +52,18 @@ object InvoicePdfGenerator {
                 drawText(canvas!!, "Saharsa · Bihar · 852127", LEFT, 95f, 9f, muted)
                 val box = RectF(399f, 28f, RIGHT, 101f)
                 canvas!!.drawRoundRect(box, 8f, 8f, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = paleBlue })
-                drawText(canvas!!, "INVOICE", 414f, 51f, 14f, navy, bold = true)
+                drawText(canvas!!, if (gift) "GIFT BILL" else "INVOICE", 414f, 51f, 14f, navy, bold = true)
                 drawText(canvas!!, "Bill no.", 414f, 70f, 8f, muted, bold = true)
                 drawText(canvas!!, bill.number.takeLast(22), RIGHT - 12f, 70f, 9f, navy, bold = true, align = Paint.Align.RIGHT)
                 drawText(canvas!!, "Date  ${bill.date}", 414f, 89f, 9f, muted)
                 drawRule(canvas!!, 116f)
 
-                drawText(canvas!!, "BILL TO", LEFT, 139f, 8f, muted, bold = true)
+                drawText(canvas!!, if (gift) "RECIPIENT" else "BILL TO", LEFT, 139f, 8f, muted, bold = true)
                 drawText(canvas!!, bill.customerName.ifBlank { "Customer" }, LEFT, 160f, 14f, navy, bold = true)
                 if (bill.phone.isNotBlank()) drawText(canvas!!, bill.phone, LEFT, 177f, 10f, muted)
-                drawText(canvas!!, "PAYMENT", 373f, 139f, 8f, muted, bold = true)
+                drawText(canvas!!, if (gift) "COMPLIMENTARY GIFT" else "PAYMENT", 373f, 139f, 8f, muted, bold = true)
                 drawText(canvas!!, bill.paymentMode, 373f, 160f, 11f, navy, bold = true)
-                drawText(canvas!!, if (bill.due > 0) "Balance due  ${money(bill.due)}" else "Paid in full", 373f, 177f, 10f, if (bill.due > 0) orange else green, bold = true)
+                drawText(canvas!!, if (gift) "Amount payable  ${money(0)}" else if (bill.due > 0) "Balance due  ${money(bill.due)}" else "Paid in full", 373f, 177f, 10f, if (bill.due > 0) orange else green, bold = true)
                 if (bill.paymentBreakdown.isNotEmpty()) {
                     val methods = bill.paymentBreakdown.entries.joinToString(" · ") { "${it.key} ${money(it.value)}" }
                     drawText(canvas!!, methods.take(48), 373f, 193f, 7.5f, muted)
@@ -138,13 +139,15 @@ object InvoicePdfGenerator {
             }
             drawRule(canvas!!, y)
             y += 24f
-            summaryRow(canvas!!, "FINAL AMOUNT", money(bill.total), y, navy, bold = true, size = 15f)
+            summaryRow(canvas!!, if (gift) "AMOUNT PAYABLE" else "FINAL AMOUNT", money(bill.total), y, navy, bold = true, size = 15f)
             y += 29f
-            summaryRow(canvas!!, "Amount received", money(bill.paid), y); y += 20f
-            summaryRow(canvas!!, "Balance due", money(bill.due), y, if (bill.due > 0) orange else green, bold = true)
+            if (!gift) {
+                summaryRow(canvas!!, "Amount received", money(bill.paid), y); y += 20f
+                summaryRow(canvas!!, "Balance due", money(bill.due), y, if (bill.due > 0) orange else green, bold = true)
+            }
             y += 37f
-            drawText(canvas!!, "Thank you for shopping with Avani Suto.", LEFT, y, 10f, navy, bold = true)
-            drawText(canvas!!, "Goods once sold are subject to the shop's exchange policy.", LEFT, y + 16f, 8f, muted)
+            drawText(canvas!!, if (gift) "With compliments from Avani Suto." else "Thank you for shopping with Avani Suto.", LEFT, y, 10f, navy, bold = true)
+            if (!gift) drawText(canvas!!, "Goods once sold are subject to the shop's exchange policy.", LEFT, y + 16f, 8f, muted)
             drawText(canvas!!, "Authorised signature", RIGHT, y + 21f, 8f, muted, align = Paint.Align.RIGHT)
             finishPage()
             document.writeTo(output)

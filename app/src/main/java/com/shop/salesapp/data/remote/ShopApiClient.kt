@@ -574,7 +574,10 @@ class ShopApiClient(baseUrl: String) {
         discountValue: Double,
         miscellaneousExtra: Int,
         splitPayments: Map<String, Int> = emptyMap(),
-        invoiceNumber: String? = null
+        invoiceNumber: String? = null,
+        giftCategory: String = "",
+        giftReason: String = "",
+        giftRequestId: String = ""
     ): CreatedInvoice {
         val lineItems = JSONArray()
         items.forEach { line ->
@@ -601,6 +604,7 @@ class ShopApiClient(baseUrl: String) {
             .put("discountValue", discountValue)
             .put("miscellaneousExtra", miscellaneousExtra)
             .put("items", lineItems)
+        if (paymentMode == "Gift") body.put("giftCategory", giftCategory).put("giftReason", giftReason).put("giftRequestId", giftRequestId)
         if (!invoiceNumber.isNullOrBlank()) body.put("invoiceNumber", invoiceNumber)
         val row = request(if (invoiceNumber.isNullOrBlank()) "createInvoice" else "updateInvoice", idToken, body)
         val createdItems = mutableListOf<InvoiceLine>()
