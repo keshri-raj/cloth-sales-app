@@ -29,6 +29,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Divider
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ReceiptLong
+import androidx.compose.material.icons.rounded.AccountBalanceWallet
 import androidx.compose.material.icons.rounded.CalendarToday
 import androidx.compose.material.icons.rounded.Cancel
 import androidx.compose.material.icons.rounded.CheckCircle
@@ -48,10 +49,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.shop.salesapp.data.local.CustomerCache
+import com.shop.salesapp.data.local.WalletBalanceCache
 import com.shop.salesapp.data.remote.CustomerFinance
 import com.shop.salesapp.data.remote.CustomerOrderRequest
 import com.shop.salesapp.data.remote.PaymentReceipt
@@ -83,6 +87,9 @@ fun CustomerDetailScreen(
     onReceiveCustomerPayment: (Int, String, String) -> Unit,
     onRetryPayment: (PaymentReceipt) -> Unit
 ) {
+    val context = LocalContext.current
+    val cachedWallet = WalletBalanceCache.load(context, CustomerCache.normalizePhone(customer.phone))
+    val walletBalance = finance?.advanceBalance ?: cachedWallet?.amount ?: 0
     var paymentBill by remember(customer.phone) { mutableStateOf<ShopInvoice?>(null) }
     var paymentAmount by remember(customer.phone) { mutableStateOf("") }
     var paymentMethod by remember(customer.phone) { mutableStateOf("Cash") }
@@ -105,8 +112,40 @@ fun CustomerDetailScreen(
     LazyColumn(Modifier.fillMaxSize().padding(padding).padding(horizontal = 18.dp), contentPadding = PaddingValues(top = 14.dp, bottom = 20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         item {
             ScreenHeader(customer.name, onBack, onSync, loading || ordersLoading || financeLoading, true)
-            Text(customer.phone, color = Teal, fontSize = 18.sp, modifier = Modifier.padding(start = 10.dp))
-            if (customer.email.isNotBlank()) Text(customer.email, color = Muted, modifier = Modifier.padding(start = 10.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(start = 10.dp, top = 2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Column(modifier = Modifier.weight(1f, fill = false)) {
+                    Text(customer.phone, color = Teal, fontSize = 18.sp)
+                    if (customer.email.isNotBlank()) Text(customer.email, color = Muted, fontSize = 14.sp)
+                }
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = if (walletBalance > 0) Color(0xFFE8F5E9) else Color(0xFFF5F5F5),
+                    border = BorderStroke(1.dp, if (walletBalance > 0) Color(0xFF81C784) else Color(0xFFE0E0E0))
+                ) {
+                    Row(
+                        Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        Icon(
+                            Icons.Rounded.AccountBalanceWallet,
+                            contentDescription = null,
+                            tint = if (walletBalance > 0) Color(0xFF2E7D32) else Muted,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Text(
+                            tr("Wallet: ₹$walletBalance", "वॉलेट: ₹$walletBalance"),
+                            color = if (walletBalance > 0) Color(0xFF2E7D32) else Ink,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+            }
         }
         item {
             val summary = finance
@@ -123,7 +162,6 @@ fun CustomerDetailScreen(
                         FinanceSummaryRow(tr("Total purchases", "कुल खरीद"), "₹${summary.totalPurchases}", Ink)
                         FinanceSummaryRow(tr("Received", "मिला"), "₹${summary.totalPaid}", Teal)
                         if (historyTab != "Payments") FinanceSummaryRow(tr("Current due", "कुल बकाया"), "₹${summary.currentDue}", if (summary.currentDue > 0) Color(0xFFC62828) else Teal)
-                        if (summary.advanceBalance > 0) FinanceSummaryRow(tr("Advance credit", "अग्रिम जमा"), "₹${summary.advanceBalance}", Color(0xFF1769AA))
                         FinanceSummaryRow(tr("Bills", "बिल"), summary.invoiceCount.toString(), Muted)
                     }
                 }

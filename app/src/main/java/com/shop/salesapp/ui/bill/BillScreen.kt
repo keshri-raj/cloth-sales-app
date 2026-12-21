@@ -94,6 +94,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.font.FontWeight
@@ -105,6 +106,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.shop.salesapp.data.local.CustomerCache
+import com.shop.salesapp.data.local.WalletBalanceCache
 import com.shop.salesapp.data.remote.Product
 import com.shop.salesapp.data.remote.ShopCustomer
 import com.shop.salesapp.ui.common.BillClothThumbnail
@@ -430,6 +432,7 @@ fun BillScreen(
     onBack: () -> Unit,
     onClear: () -> Unit
 ) {
+    val context = LocalContext.current
     var selectedProductDetails by remember { mutableStateOf<Product?>(null) }
     var showNewCustomerDialog by remember { mutableStateOf(false) }
     var showDiscountDialog by remember { mutableStateOf(false) }
@@ -765,7 +768,39 @@ fun BillScreen(
                   Text("✓", color = Teal, fontSize = 22.sp, fontWeight = FontWeight.ExtraBold)
                   Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                       Text(customerName, color = Ink, fontSize = 16.sp, fontWeight = FontWeight.Bold, maxLines = 1)
-                      Text(customerPhone, color = Muted, fontSize = 14.sp, maxLines = 1)
+                      Row(
+                          verticalAlignment = Alignment.CenterVertically,
+                          horizontalArrangement = Arrangement.spacedBy(6.dp)
+                      ) {
+                          Text(customerPhone, color = Muted, fontSize = 14.sp, maxLines = 1)
+                          if (walletBalanceLoading) {
+                              Text("• " + tr("Wallet checking…", "वॉलेट जाँच रहे हैं…"), color = Teal, fontSize = 12.sp)
+                          } else if (walletBalance != null) {
+                              Surface(
+                                  shape = RoundedCornerShape(6.dp),
+                                  color = if (walletBalance > 0) Color(0xFFE8F5E9) else Color(0xFFF5F5F5)
+                              ) {
+                                  Row(
+                                      Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                      verticalAlignment = Alignment.CenterVertically,
+                                      horizontalArrangement = Arrangement.spacedBy(3.dp)
+                                  ) {
+                                      Icon(
+                                          Icons.Rounded.AccountBalanceWallet,
+                                          contentDescription = null,
+                                          tint = if (walletBalance > 0) Color(0xFF2E7D32) else Muted,
+                                          modifier = Modifier.size(13.dp)
+                                      )
+                                      Text(
+                                          "₹$walletBalance",
+                                          color = if (walletBalance > 0) Color(0xFF2E7D32) else Muted,
+                                          fontSize = 12.sp,
+                                          fontWeight = FontWeight.Bold
+                                      )
+                                  }
+                              }
+                          }
+                      }
                   }
                   IconButton(onClick = {
                       keyboard?.hide()
@@ -841,7 +876,12 @@ fun BillScreen(
                         Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                             Icon(Icons.Rounded.AccountCircle, contentDescription = null, tint = Teal, modifier = Modifier.size(20.dp))
                             Spacer(Modifier.width(5.dp))
-                            Text(customerName, color = Ink, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.Center) {
+                                Text(customerName, color = Ink, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                                if (walletBalance != null) {
+                                    Text("👛 ₹$walletBalance", color = Color(0xFF2E7D32), fontSize = 11.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+                                }
+                            }
                         }
                     }
                 }
@@ -872,7 +912,17 @@ fun BillScreen(
                     ) {
                         Column(Modifier.fillMaxWidth().padding(12.dp)) {
                             Text(match.name, color = Ink, fontSize = 17.sp, fontWeight = FontWeight.Bold)
-                            Text(match.phone, color = Teal, fontSize = 15.sp)
+                            val cachedWallet = WalletBalanceCache.load(context, CustomerCache.normalizePhone(match.phone))
+                            Row(
+                                Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(match.phone, color = Teal, fontSize = 15.sp)
+                                if (cachedWallet != null && cachedWallet.amount > 0) {
+                                    Text("👛 ₹${cachedWallet.amount}", color = Color(0xFF2E7D32), fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                                }
+                            }
                         }
                     }
                 }
@@ -1201,6 +1251,17 @@ fun BillScreen(
                             Text(tr("Total", "कुल"), color = Ink, fontSize = 15.sp, fontWeight = FontWeight.Bold)
                             Spacer(Modifier.weight(1f))
                             Text("₹${total.coerceAtLeast(0)}", Modifier.width(92.dp), fontSize = 15.sp, fontWeight = FontWeight.Bold, color = Teal, textAlign = TextAlign.End)
+                        }
+                        if (walletBalance != null && walletBalance > 0) {
+                            Divider(color = Color(0xFFE7EBF0), thickness = 1.dp)
+                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    Icon(Icons.Rounded.AccountBalanceWallet, contentDescription = null, tint = Color(0xFF2E7D32), modifier = Modifier.size(16.dp))
+                                    Text(tr("Available wallet balance", "उपलब्ध वॉलेट बैलेंस"), color = Color(0xFF2E7D32), fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                                }
+                                Spacer(Modifier.weight(1f))
+                                Text("₹$walletBalance", Modifier.width(92.dp), fontSize = 14.sp, fontWeight = FontWeight.Bold, color = Color(0xFF2E7D32), textAlign = TextAlign.End)
+                            }
                         }
                         }
                     }
@@ -1930,13 +1991,41 @@ fun BillScreen(
                                     colors = CardDefaults.cardColors(containerColor = Color.White),
                                     border = BorderStroke(1.dp, Color(0xFFE1E8E7))
                                 ) {
+                                    val cachedWallet = WalletBalanceCache.load(context, CustomerCache.normalizePhone(customer.phone))
                                     Row(
                                         Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 8.dp),
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                                     ) {
-                                        Text(customer.name, modifier = Modifier.weight(1f), color = Ink, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
-                                        Text(customer.phone, color = Teal, fontSize = 13.sp, maxLines = 1)
+                                        Column(Modifier.weight(1f)) {
+                                            Text(customer.name, color = Ink, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                                            Text(customer.phone, color = Teal, fontSize = 13.sp, maxLines = 1)
+                                        }
+                                        if (cachedWallet != null && cachedWallet.amount > 0) {
+                                            Surface(
+                                                shape = RoundedCornerShape(6.dp),
+                                                color = Color(0xFFE8F5E9)
+                                            ) {
+                                                Row(
+                                                    Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(3.dp)
+                                                ) {
+                                                    Icon(
+                                                        Icons.Rounded.AccountBalanceWallet,
+                                                        contentDescription = null,
+                                                        tint = Color(0xFF2E7D32),
+                                                        modifier = Modifier.size(12.dp)
+                                                    )
+                                                    Text(
+                                                        "₹${cachedWallet.amount}",
+                                                        color = Color(0xFF2E7D32),
+                                                        fontSize = 12.sp,
+                                                        fontWeight = FontWeight.Bold
+                                                    )
+                                                }
+                                            }
+                                        }
                                     }
                                 }
                             }
