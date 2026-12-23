@@ -132,6 +132,7 @@ internal fun ProcurementScreen(
     var showHistory by remember { mutableStateOf(false) }
     var confirmDiscard by remember { mutableStateOf(false) }
     var picker by remember { mutableStateOf(false) }
+    var mapExistingStock by remember { mutableStateOf(false) }
     var newProductForm by remember { mutableStateOf(false) }
     var itemQuery by remember { mutableStateOf("") }
     var editLine by remember { mutableStateOf<PurchaseLine?>(null) }
@@ -216,7 +217,8 @@ internal fun ProcurementScreen(
             return PurchaseLine(if (variant) "" else product.sku, product.name,
                 if (variant) "" else product.sizeVariant, product.category, product.quantityUnit(), product.priceUnit(),
                 1.0, 0.0, product.lastPurchaseRate ?: product.costPrice.toDouble(), product.baseSellingPrice ?: product.price, sourceSku = if (variant) product.sku else "",
-                originalSellingPrice = if (variant) null else product.price, fractionalQuantity = product.fractionalQuantity)
+                originalSellingPrice = if (variant) null else product.price, fractionalQuantity = product.fractionalQuantity,
+                mapExistingStock = mapExistingStock && !variant)
         }
         fun toggleLine(product: Product, variant: Boolean) {
             val line = createLine(product, variant)
@@ -241,6 +243,25 @@ internal fun ProcurementScreen(
             ScreenHeader(tr("Catalogue", "कैटलॉग"), onBack = { closePicker() })
             OutlinedTextField(itemQuery, { itemQuery = it }, Modifier.fillMaxWidth(), label = { Text(tr("Name, variant or SKU", "नाम, वेरिएंट या SKU")) },
                 trailingIcon = { IconButton(onClick = { onScan { itemQuery = it } }) { Icon(Icons.Rounded.QrCode2, tr("Scan SKU", "SKU स्कैन करें")) } }, singleLine = true)
+            Row(Modifier.fillMaxWidth().padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FilterChip(
+                    selected = !mapExistingStock,
+                    onClick = { if (mapExistingStock) { pendingLines.clear(); mapExistingStock = false } },
+                    label = { Text(tr("Receive stock", "स्टॉक लें")) },
+                    modifier = Modifier.weight(1f)
+                )
+                FilterChip(
+                    selected = mapExistingStock,
+                    onClick = { if (!mapExistingStock) { pendingLines.clear(); mapExistingStock = true } },
+                    label = { Text(tr("Map opening stock", "मौजूदा स्टॉक दर्ज करें")) },
+                    modifier = Modifier.weight(1f)
+                )
+            }
+            Text(
+                if (mapExistingStock) tr("Links stock already entered for these products to this supplier purchase. Shop stock will not increase.", "पहले से दर्ज स्टॉक को इस खरीद से जोड़ता है। दुकान का स्टॉक नहीं बढ़ेगा।")
+                else tr("Adds the selected quantities to current stock.", "चुनी गई मात्रा मौजूदा स्टॉक में जोड़ेगा।"),
+                color = Muted, fontSize = 12.sp, modifier = Modifier.padding(top = 3.dp, bottom = 2.dp)
+            )
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -256,6 +277,7 @@ internal fun ProcurementScreen(
                 )
                 Button(
                     onClick = { variantProduct = null; newProductForm = true },
+                    enabled = !mapExistingStock,
                     modifier = Modifier.height(38.dp),
                     shape = CircleShape,
                     contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
@@ -284,8 +306,10 @@ internal fun ProcurementScreen(
                         actionLabel = tr("Stock", "स्टॉक"),
                         showStockAndQr = false,
                         onAddVariant = {
-                            variantProduct = product
-                            newProductForm = true
+                            if (!mapExistingStock) {
+                                variantProduct = product
+                                newProductForm = true
+                            }
                         },
                         stockSelected = createLine(product, false) in pendingLines,
                         variantSelected = false,
@@ -771,6 +795,14 @@ private fun ProcurementLineCard(
                             fontSize = 12.sp,
                             fontWeight = FontWeight.Medium,
                             modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                        )
+                    }
+                    if (line.mapExistingStock) {
+                        Text(
+                            tr("Mapped from opening stock", "पहले से दर्ज स्टॉक से जोड़ा"),
+                            color = Color(0xFF1E5B37),
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold
                         )
                     }
                 }

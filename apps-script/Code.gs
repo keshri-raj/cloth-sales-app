@@ -21,7 +21,7 @@ const APP = {
     Payments: ['Payment ID', 'Date', 'Customer ID', 'Customer Phone', 'Invoice #', 'Amount', 'Payment Method', 'Received By', 'Notes', 'Receipt #', 'Client Request ID', 'Status'],
     Suppliers: ['Supplier ID', 'Name', 'Phone', 'Created By'],
     'Purchase Orders': ['PO #', 'Date', 'Supplier', 'Items', 'PO Total', 'Payment Status', 'Supplier ID', 'Invoice Reference', 'Amount Paid', 'Amount Due', 'Client Request ID', 'Created By', 'Transportation Cost', 'Transportation Paid Separately', 'Supplier Invoice Date', 'Supplier Invoice Image ID', 'Transportation Payment Method'],
-    'Purchase Items': ['PO #', 'Date', 'SKU', 'Product Name', 'Category', 'Quantity', 'Unit Cost', 'Line Total', 'Unit', 'Pricing Unit', 'Measure Quantity', 'Batch ID', 'Transportation Cost', 'Landed Unit Cost', 'Rounded Cost Price'],
+    'Purchase Items': ['PO #', 'Date', 'SKU', 'Product Name', 'Category', 'Quantity', 'Unit Cost', 'Line Total', 'Unit', 'Pricing Unit', 'Measure Quantity', 'Batch ID', 'Transportation Cost', 'Landed Unit Cost', 'Rounded Cost Price', 'Mapped Existing Stock'],
     'Finance Entries': ['Entry ID', 'Date', 'Type', 'Category', 'Amount', 'Paid Amount', 'Due Amount', 'Cash Amount', 'Bank Amount', 'Unallocated Amount', 'Method', 'Description', 'Reference', 'Client Request ID', 'Created By'],
     'Supplier Payments': ['Payment ID', 'Date', 'Supplier ID', 'PO #', 'Amount', 'Method', 'Recorded By'],
     'Price History': ['Change ID', 'Date', 'SKU', 'Old Cost', 'New Cost', 'Old Selling Price', 'New Selling Price', 'Changed By'],
@@ -841,10 +841,35 @@ function listInventoryBatches_(config, sku) {
  * acquisition cost without duplicating Stock Adjustments.
  */
 function ensureProcurementSchema_(config) {
+  const spreadsheet = SpreadsheetApp.openById(config.spreadsheetId);
+  const purchaseItemsSheet = spreadsheet.getSheetByName('Purchase Items');
+  const hadMappingColumn = purchaseItemsSheet && purchaseItemsSheet.getLastColumn() > 0 &&
+    purchaseItemsSheet.getRange(1, 1, 1, purchaseItemsSheet.getLastColumn()).getValues()[0].indexOf('Mapped Existing Stock') >= 0;
   ['Suppliers', 'Purchase Orders', 'Purchase Items', 'Supplier Payments'].forEach(function(title) {
     ensureInventoryLedgerSheet_(config, title);
     ensureColumns_(config, title, APP.sheets[title]);
   });
+  if (!hadMappingColumn) migratePurchasedQuantityFormula_(spreadsheet);
+}
+
+function migratePurchasedQuantityFormula_(spreadsheet) {
+  const inventory = spreadsheet.getSheetByName('Inventory');
+  const purchaseItems = spreadsheet.getSheetByName('Purchase Items');
+  if (!inventory || !purchaseItems || inventory.getLastRow() < 2) return;
+  const inventoryHeaders = inventory.getRange(1, 1, 1, inventory.getLastColumn()).getValues()[0];
+  const purchaseHeaders = purchaseItems.getRange(1, 1, 1, purchaseItems.getLastColumn()).getValues()[0];
+  const skuColumn = inventoryHeaders.indexOf('SKU') + 1;
+  const purchasedColumn = inventoryHeaders.indexOf('Purchased Qty') + 1;
+  const mappedColumn = purchaseHeaders.indexOf('Mapped Existing Stock') + 1;
+  if (!skuColumn || !purchasedColumn || !mappedColumn) return;
+  const mappedLetter = columnLetter_(mappedColumn);
+  const skuLetter = columnLetter_(skuColumn);
+  const rowCount = inventory.getLastRow() - 1;
+  const formulas = Array.from({ length: rowCount }, function(_, index) {
+    const row = index + 2;
+    return ['=IF(' + skuLetter + row + '="","",SUMIFS(\'Purchase Items\'!$F$2:$F$1000,\'Purchase Items\'!$C$2:$C$1000,' + skuLetter + row + ',\'Purchase Items\'!$' + mappedLetter + '$2:$' + mappedLetter + '$1000,"<>MAPPED"))'];
+  });
+  inventory.getRange(2, purchasedColumn, rowCount, 1).setFormulas(formulas);
 }
 
 function financeAccountAmounts_(amount, method) {
@@ -1099,11 +1124,14 @@ function createProcurement_(config, payload, userEmail) {
   let newProductIndex = 0, total = 0;
   const sellingPriceChanges = new Map();
   const costUpdates = new Map();
+  const mappedOpeningStock = new Map();
   const identities = new Set(inventory.rows.map(function(row) { return String(row['Product Name'] || '').trim().toLowerCase() + '|' + String(row['Size / Variant'] || '').trim().toLowerCase(); }));
   inputs.forEach(function(input, index) {
     if (!input || typeof input !== 'object') throw apiError_('Invalid purchase item.', 400);
     const sku = String(input.sku || '').trim();
+    const mapExisting = input.mapExistingStock === true;
     const quantity = Number(input.quantity);
+    if (mapExisting && !sku) throw apiError_('Only an existing product can be mapped from opening stock.', 400);
     const cost = batchPrice_(input.unitCost);
     if (input.unitCost === undefined || input.unitCost === null || input.unitCost === "" || cost > 100000000) throw apiError_("Enter a valid purchase cost.", 400);
     if (!Number.isFinite(quantity) || quantity <= 0 || quantity > 100000 || Math.abs(quantity * 1000 - Math.round(quantity * 1000)) > 0.000001) throw apiError_('Enter a valid purchase quantity.', 400);
@@ -1138,6 +1166,19 @@ function createProcurement_(config, payload, userEmail) {
       }
       batches = groups[sku];
       if (input.unit !== productUnit_(product) || input.pricingUnit !== (normalizedPricingUnit_(product['Pricing Unit']) || productUnit_(product))) throw apiError_('Product units changed; refresh catalogue.', 409);
+      if (mapExisting) {
+        const opening = Number(product['Opening Stock'] || 0);
+        const previouslyMapped = itemTable.rows.filter(function(row) {
+          return String(row.SKU) === sku && String(row['Mapped Existing Stock'] || '') === 'MAPPED';
+        }).reduce(function(sum, row) { return sum + Number(row.Quantity || 0); }, 0);
+        const priorMapped = mappedOpeningStock.has(sku) ? mappedOpeningStock.get(sku) : previouslyMapped;
+        if (!Number.isFinite(opening) || opening < 0 || priorMapped + quantity > opening + 0.000001) {
+          throw apiError_('Mapped quantity exceeds the remaining opening stock for ' + product['Product Name'] + '.', 409);
+        }
+        const openingBatch = batches.find(function(batch) { return /^opening(?:\s|$)/i.test(batch.reference); });
+        if (!openingBatch) throw apiError_('Opening stock batch could not be matched for ' + product['Product Name'] + '. Refresh or reconcile inventory before mapping it.', 409);
+        mappedOpeningStock.set(sku, priorMapped + quantity);
+      }
     } else {
       const name = String(input.name || '').trim(), variant = String(input.sizeVariant || '').trim(), category = String(input.category || '').trim();
       const unit = String(input.unit || '').trim(), pricingUnit = String(input.pricingUnit || '').trim();
@@ -1178,13 +1219,19 @@ function createProcurement_(config, payload, userEmail) {
       update.landedTotal += basis * landedCost;
       costUpdates.set(sku, update);
     }
-    const batch = addReceiptBatch_(batchTable, batches, product, quantity, landedCost, number);
-    batchTable.rows.push({ _rowNumber: batch.row });
+    let batch;
+    if (mapExisting) {
+      batch = batches.find(function(existing) { return /^opening(?:\s|$)/i.test(existing.reference); });
+    } else {
+      batch = addReceiptBatch_(batchTable, batches, product, quantity, landedCost, number);
+      batchTable.rows.push({ _rowNumber: batch.row });
+    }
     plans.push({ title: 'Purchase Items', table: itemTable, rowNumber: itemRows[index], record: {
       'PO #': number, Date: date, SKU: String(product.SKU), 'Product Name': String(product['Product Name']),
       Category: String(product.Category), Quantity: quantity, 'Unit Cost': cost, 'Line Total': lineTotal,
       Unit: unit, 'Pricing Unit': pricingUnit, 'Measure Quantity': measure || '', 'Batch ID': batch.id,
-      'Transportation Cost': transportationShare, 'Landed Unit Cost': landedCost, 'Rounded Cost Price': roundedCost
+      'Transportation Cost': transportationShare, 'Landed Unit Cost': landedCost, 'Rounded Cost Price': roundedCost,
+      'Mapped Existing Stock': mapExisting ? 'MAPPED' : ''
     } });
   });
   const transportationPaidSeparately = payload.transportationPaidSeparately === true && transportation > 0;
@@ -3019,7 +3066,7 @@ function updateCellsRequest_(table, rowNumber, startColumnIndex, endColumnIndex,
 
 function formulasForRow_(title, row, headers) {
   if (title === 'Inventory') return {
-    'Purchased Qty': '=IF(A' + row + '="","",SUMIFS(\'Purchase Items\'!$F$2:$F$1000,\'Purchase Items\'!$C$2:$C$1000,A' + row + '))',
+    'Purchased Qty': '=IF(A' + row + '="","",SUMIFS(\'Purchase Items\'!$F$2:$F$1000,\'Purchase Items\'!$C$2:$C$1000,A' + row + ',\'Purchase Items\'!$' + columnLetter_(APP.sheets['Purchase Items'].indexOf('Mapped Existing Stock') + 1) + '$2:$' + columnLetter_(APP.sheets['Purchase Items'].indexOf('Mapped Existing Stock') + 1) + '$1000,"<>MAPPED"))',
     'Sold Qty': '=IF(A' + row + '="","",SUMIFS(\'Sales Items\'!$F$2:$F$1000,\'Sales Items\'!$C$2:$C$1000,A' + row + ',\'Sales Items\'!$L$2:$L$1000,"<>VOIDED")-SUMIFS(\'Sales Returns\'!$J$2:$J$1000,\'Sales Returns\'!$H$2:$H$1000,A' + row + ',\'Sales Returns\'!$U$2:$U$1000,"<>VOIDED"))',
     'Current Stock': '=IF(A' + row + '="","",G' + row + '+I' + row + '-J' + row + '+SUMIFS(\'Stock Adjustments\'!$D$2:$D$1000,\'Stock Adjustments\'!$C$2:$C$1000,A' + row + '))',
     'Stock Value': batchStockValueFormula_(row),

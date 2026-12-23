@@ -380,6 +380,7 @@ class ShopApiClient(baseUrl: String) {
                 .put("quantity", item.quantity).put("measureQuantity", item.measureQuantity)
                 .put("unitCost", item.unitCost).put("sellingPrice", item.sellingPrice).put("sourceSku", item.sourceSku).put("originalSellingPrice", item.originalSellingPrice ?: JSONObject.NULL)
                 .put("imageBase64", item.imageBase64).put("fractionalQuantity", item.fractionalQuantity)
+                .put("mapExistingStock", item.mapExistingStock)
         })
         val result = request("createProcurement", idToken, JSONObject()
             .put("requestId", purchase.requestId)

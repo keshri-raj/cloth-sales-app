@@ -10,9 +10,9 @@ function fixture() {
   const tables = {};
   ['Suppliers','Purchase Orders','Purchase Items','Supplier Payments','Inventory','Inventory Batches','Price History','Sales Items','Finance Entries','Sales Returns','Payments'].forEach(title => tables[title] = { title, rows: [] });
   tables.Inventory.rows.push({ _rowNumber: 2, SKU: 'A', 'Product Name': 'Ruby', 'Size / Variant': '', Category: 'Blankets',
-    'Current Stock': 10, 'Unit Cost': 100, 'Selling Price': 150, Unit: 'PIECE', 'Pricing Unit': 'PIECE' });
+    'Current Stock': 10, 'Opening Stock': 10, 'Unit Cost': 100, 'Selling Price': 150, Unit: 'PIECE', 'Pricing Unit': 'PIECE' });
   tables['Inventory Batches'].rows.push({ _rowNumber: 2, 'Batch ID': 'old', SKU: 'A', Date: '2026-12-18', Quantity: 10,
-    'Remaining Quantity': 10, Unit: 'PIECE', 'Pricing Unit': 'PIECE', 'Unit Cost': 100, Reference: 'Opening' });
+    'Remaining Quantity': 10, Unit: 'PIECE', 'Pricing Unit': 'PIECE', 'Unit Cost': 100, Reference: 'Opening stock' });
   ctx.ensureProcurementSchema_ = () => {};
   ctx.readPaymentsTable_ = () => tables.Payments;
   ctx.getTables_ = () => tables;
@@ -51,6 +51,61 @@ test('one mixed purchase writes supplier, new SKU, two purchase lines, batches, 
   assert.notEqual(batches[0].rowNumber, batches[1].rowNumber);
   assert.equal(rows.find(row => row.title === 'Supplier Payments').record.Amount, 1000);
   assert.equal(rows.filter(row => row.title === 'Stock Adjustments').length, 0);
+});
+
+test('mapping opening stock records procurement and payment without receiving stock twice', () => {
+  const f = fixture();
+  f.payload.items = [{ sku: 'A', unit: 'PIECE', pricingUnit: 'PIECE', quantity: 10, unitCost: 110, mapExistingStock: true }];
+  f.payload.paid = 500;
+  const result = f.ctx.createProcurement_({}, f.payload, 'admin');
+  assert.equal(result.total, 1100);
+  assert.equal(result.due, 600);
+  const rows = f.transaction().rows;
+  const item = rows.find(row => row.title === 'Purchase Items').record;
+  assert.equal(item.SKU, 'A');
+  assert.equal(item.Quantity, 10);
+  assert.equal(item['Batch ID'], 'old');
+  assert.equal(item['Mapped Existing Stock'], 'MAPPED');
+  assert.equal(rows.filter(row => row.title === 'Inventory Batches').length, 0);
+  assert.equal(f.transaction().cells.some(cell => cell.header === 'Opening Stock'), false);
+  const purchasedFormula = f.ctx.formulasForRow_('Inventory', 2, [])['Purchased Qty'];
+  assert.match(purchasedFormula, /<>MAPPED/);
+  assert.equal(10 + 0 - 0, 10, 'mapped units remain in on-hand stock through Opening Stock');
+  assert.equal(rows.find(row => row.title === 'Supplier Payments').record.Amount, 500);
+  assert.equal(rows.find(row => row.title === 'Purchase Orders').record['Amount Due'], 600);
+});
+
+test('mixed procurement counts only received stock and maps prior opening stock once', () => {
+  const f = fixture();
+  f.payload.items = [
+    { sku: 'A', unit: 'PIECE', pricingUnit: 'PIECE', quantity: 4, unitCost: 110, mapExistingStock: true },
+    { sku: 'A', unit: 'PIECE', pricingUnit: 'PIECE', quantity: 2, unitCost: 120 }
+  ];
+  f.payload.paid = 0;
+  f.ctx.createProcurement_({}, f.payload, 'admin');
+  const rows = f.transaction().rows;
+  const items = rows.filter(row => row.title === 'Purchase Items').map(row => row.record);
+  assert.equal(items[0]['Mapped Existing Stock'], 'MAPPED');
+  assert.equal(items[1]['Mapped Existing Stock'], '');
+  assert.equal(items.filter(row => row['Mapped Existing Stock'] !== 'MAPPED').reduce((sum, row) => sum + row.Quantity, 0), 2);
+  assert.equal(rows.filter(row => row.title === 'Inventory Batches').length, 1);
+  assert.equal(rows.find(row => row.title === 'Inventory Batches').record.Quantity, 2);
+  assert.equal(f.transaction().cells.some(cell => cell.header === 'Opening Stock'), false);
+});
+
+test('previously mapped opening quantity reduces the amount available to map again', () => {
+  const f = fixture();
+  f.tables['Purchase Items'].rows.push({ SKU: 'A', Quantity: 6, 'Mapped Existing Stock': 'MAPPED' });
+  f.payload.items = [{ sku: 'A', unit: 'PIECE', pricingUnit: 'PIECE', quantity: 5, unitCost: 110, mapExistingStock: true }];
+  assert.throws(() => f.ctx.createProcurement_({}, f.payload, 'admin'), /exceeds the remaining opening stock/);
+  assert.equal(f.transaction(), undefined);
+});
+
+test('mapping more than remaining opening stock rejects the whole purchase', () => {
+  const f = fixture();
+  f.payload.items = [{ sku: 'A', unit: 'PIECE', pricingUnit: 'PIECE', quantity: 11, unitCost: 110, mapExistingStock: true }];
+  assert.throws(() => f.ctx.createProcurement_({}, f.payload, 'admin'), /exceeds the remaining opening stock/);
+  assert.equal(f.transaction(), undefined);
 });
 
 test('duplicate product and excessive paid amount reject before any write', () => {
