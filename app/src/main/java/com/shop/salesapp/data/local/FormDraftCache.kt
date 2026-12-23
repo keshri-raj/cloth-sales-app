@@ -25,6 +25,7 @@ internal data class NewClothFormDraft(
     val fractionalQuantity: Boolean = false,
     val unit: String = "",
     val pricingUnit: String = "",
+    val gender: String = "",
     val photoBase64: String = ""
 )
 
@@ -36,7 +37,8 @@ internal fun newVariantDraft(product: Product): NewClothFormDraft = NewClothForm
     cost = product.costPrice.toString(),
     fractionalQuantity = product.fractionalQuantity,
     unit = com.shop.salesapp.ui.model.normalizedUnit(product.unit, product.fractionalQuantity),
-    pricingUnit = com.shop.salesapp.ui.model.normalizedUnit(product.pricingUnit.ifBlank { product.unit }, product.fractionalQuantity)
+    pricingUnit = com.shop.salesapp.ui.model.normalizedUnit(product.pricingUnit.ifBlank { product.unit }, product.fractionalQuantity),
+    gender = product.gender
 )
 
 internal data class BillFormDraft(
@@ -167,6 +169,7 @@ internal object NewClothFormDraftCache {
                 fractionalQuantity = root.optBoolean("fractionalQuantity", false),
                 unit = root.optString("unit"),
                 pricingUnit = root.optString("pricingUnit"),
+                gender = root.optString("gender"),
                 photoBase64 = root.optString("photoBase64")
             )
         }.getOrNull()
@@ -175,7 +178,7 @@ internal object NewClothFormDraftCache {
     fun save(context: Context, draft: NewClothFormDraft, sourceSku: String? = null) {
         if (draft.name.isBlank() && draft.sizeVariant.isBlank() && draft.category.isBlank() && draft.price.isBlank() &&
             draft.cost.isBlank() && draft.stock.isBlank() && draft.photoBase64.isBlank() &&
-            !draft.fractionalQuantity && draft.unit.isBlank() && draft.pricingUnit.isBlank()
+            !draft.fractionalQuantity && draft.unit.isBlank() && draft.pricingUnit.isBlank() && draft.gender.isBlank()
         ) {
             clear(context, sourceSku)
             return
@@ -190,6 +193,7 @@ internal object NewClothFormDraftCache {
             .put("fractionalQuantity", draft.fractionalQuantity)
             .put("unit", draft.unit)
             .put("pricingUnit", draft.pricingUnit)
+            .put("gender", draft.gender)
             .put("photoBase64", draft.photoBase64)
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString(key(sourceSku), root.toString()).apply()
     }

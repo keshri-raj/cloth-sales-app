@@ -696,6 +696,7 @@ private fun ProcurementNewProductForm(
     var name by remember { mutableStateOf(parentProduct?.name ?: initialName) }
     var variant by remember { mutableStateOf("") }
     var category by remember { mutableStateOf(parentProduct?.category.orEmpty()) }
+    var gender by remember { mutableStateOf(parentProduct?.gender.orEmpty()) }
     var price by remember { mutableStateOf(parentProduct?.baseSellingPrice?.toString() ?: parentProduct?.price?.toString().orEmpty()) }
     var cost by remember { mutableStateOf(parentProduct?.lastPurchaseRate?.let(::formatQuantity) ?: parentProduct?.costPrice?.takeIf { it > 0 }?.toDouble()?.let(::formatQuantity).orEmpty()) }
     var quantity by remember { mutableStateOf("") }
@@ -708,6 +709,7 @@ private fun ProcurementNewProductForm(
 
     val duplicateMessage = tr("This product and variant already exists. Select it from the catalogue.", "यह सामान और वेरिएंट पहले से मौजूद है।")
     val invalidMessage = tr("Enter a valid quantity, purchase cost and whole-rupee selling price.", "सही मात्रा, खरीद लागत और पूर्ण रुपये की विक्रय कीमत भरें।")
+    val genderRequiredMessage = tr("Choose a gender.", "लिंग चुनें।")
     val usePhoto: (String, Bitmap) -> Unit = { encoded, bitmap ->
         imageBase64 = encoded
         photo = bitmap
@@ -715,7 +717,7 @@ private fun ProcurementNewProductForm(
 
     AddProductScreen(
         padding = padding, connected = true, saving = false,
-        name = name, sizeVariant = variant, category = category, price = price, cost = cost,
+        name = name, sizeVariant = variant, category = category, price = price, cost = cost, gender = gender,
         stock = quantity, fractionalQuantity = fractional, unit = unit, pricingUnit = pricingUnit,
         photo = photo, assistantUsesSourceField = true,
         onTakePhoto = { onTakePhoto(usePhoto) }, onChoosePhoto = { onChoosePhoto(usePhoto) },
@@ -728,9 +730,10 @@ private fun ProcurementNewProductForm(
             if (selected != "PIECE" && pricingUnit != selected) pricingUnit = ""
         },
         onPricingUnit = { pricingUnit = it },
+        onGender = { gender = it },
         onBack = onBack,
         onClear = {
-            name = ""; variant = ""; category = ""; price = ""; cost = ""; quantity = ""
+            name = ""; variant = ""; category = ""; gender = ""; price = ""; cost = ""; quantity = ""
             unit = ""; pricingUnit = ""; fractional = false; photo = null; imageBase64 = ""
         },
         onSave = {
@@ -739,14 +742,15 @@ private fun ProcurementNewProductForm(
             val qty = priceNumber(quantity)
             val purchaseCost = priceNumber(cost)?.takeIf { it <= 100000000 }
             val selling = price.toBigDecimalOrNull()?.let { runCatching { it.intValueExact() }.getOrNull() }?.takeIf { it >= 0 }
-            val duplicate = products.any { it.name.trim().equals(productName, true) && it.sizeVariant.trim().equals(productVariant, true) } ||
-                lines.any { it.sku.isBlank() && it.name.trim().equals(productName, true) && it.sizeVariant.trim().equals(productVariant, true) }
+            val duplicate = products.any { it.name.trim().equals(productName, true) && it.sizeVariant.trim().equals(productVariant, true) && it.gender.equals(gender, true) } ||
+                lines.any { it.sku.isBlank() && it.name.trim().equals(productName, true) && it.sizeVariant.trim().equals(productVariant, true) && it.gender.equals(gender, true) }
             when {
                 duplicate -> error = duplicateMessage
                 productName.length > 120 || category.length > 100 || !validQuantity(qty, unit) || (!fractional && qty!! % 1.0 != 0.0) || purchaseCost == null || selling == null ->
                     error = invalidMessage
+                gender.isBlank() -> error = genderRequiredMessage
                 else -> onAdd(PurchaseLine("", productName, productVariant, category, unit, pricingUnit, qty!!, 0.0,
-                    purchaseCost, selling, sourceSku = parentProduct?.sku.orEmpty(), imageBase64 = imageBase64, fractionalQuantity = fractional))
+                    purchaseCost, selling, sourceSku = parentProduct?.sku.orEmpty(), imageBase64 = imageBase64, fractionalQuantity = fractional, gender = gender))
             }
         }
     )
@@ -1166,7 +1170,7 @@ private fun PurchaseLineDialog(line: PurchaseLine, existingProducts: List<Produc
     }
     val purchaseCost = priceNumber(cost)?.takeIf { it <= 100000000 }
     val sellingPrice = sell.toIntOrNull()
-    val duplicate = isNew && existingProducts.any { it.name.trim().equals(name.trim(), true) && it.sizeVariant.trim().equals(variant.trim(), true) }
+    val duplicate = isNew && existingProducts.any { it.name.trim().equals(name.trim(), true) && it.sizeVariant.trim().equals(variant.trim(), true) && it.gender.equals(line.gender, true) }
     val valid = name.isNotBlank() && category.isNotBlank() && !duplicate && validQuantity(qty, unit) && purchaseCost != null &&
         (unit == pricing || validQuantity(measured, pricing)) && (sellingPrice != null && sellingPrice >= 0) && (line.sourceSku.isBlank() || variant.isNotBlank())
     priceTarget?.let { target ->

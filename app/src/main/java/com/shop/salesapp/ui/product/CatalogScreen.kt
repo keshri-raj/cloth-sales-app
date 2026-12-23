@@ -2,6 +2,7 @@ package com.shop.salesapp.ui.product
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -15,6 +16,7 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -24,13 +26,16 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.Print
 import androidx.compose.material.icons.rounded.QrCode2
 import androidx.compose.material.icons.rounded.Remove
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Warning
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -67,7 +72,6 @@ import com.shop.salesapp.data.remote.Product
 import com.shop.salesapp.qr.createQrBitmap
 import com.shop.salesapp.ui.common.AdminDeletionRequestsSection
 import com.shop.salesapp.ui.common.BillClothThumbnail
-import com.shop.salesapp.ui.common.ScreenHeader
 import com.shop.salesapp.ui.model.formatQuantity
 import com.shop.salesapp.ui.model.quantityUnit
 import com.shop.salesapp.ui.model.priceUnit
@@ -144,6 +148,19 @@ internal fun compareProductSizes(first: String, second: String): Int {
     return tokensA.size.compareTo(tokensB.size)
 }
 
+internal fun compareCatalogProducts(first: Product, second: Product): Int {
+    val nameComparison = String.CASE_INSENSITIVE_ORDER.compare(first.name.trim(), second.name.trim())
+    if (nameComparison != 0) return nameComparison
+
+    val genderComparison = String.CASE_INSENSITIVE_ORDER.compare(first.gender.trim(), second.gender.trim())
+    if (genderComparison != 0) return genderComparison
+
+    val sizeComparison = compareProductSizes(first.sizeVariant, second.sizeVariant)
+    if (sizeComparison != 0) return sizeComparison
+
+    return first.sku.compareTo(second.sku, ignoreCase = true)
+}
+
 @Composable
 fun CatalogScreen(
     padding: PaddingValues,
@@ -179,9 +196,7 @@ fun CatalogScreen(
     var selectedFilter by remember { mutableStateOf(CatalogFilter.All) }
     val selectedSkus = remember { mutableStateListOf<String>() }
     val labelCopies = remember { mutableStateMapOf<String, Int>() }
-    val alphabeticalProducts = compareBy<Product, String>(String.CASE_INSENSITIVE_ORDER) { it.name.trim() }
-        .thenComparator { first, second -> compareProductSizes(first.sizeVariant, second.sizeVariant) }
-        .thenBy { it.sku }
+    val alphabeticalProducts = ::compareCatalogProducts
     val matchingProducts = products.filter {
         it.available && (query.isBlank() || it.name.contains(query, ignoreCase = true) || it.sku.contains(query, ignoreCase = true))
     }.sortedWith(alphabeticalProducts)
@@ -213,29 +228,39 @@ fun CatalogScreen(
         selectingForPrint = true
     }
 
-    Column(Modifier.fillMaxSize().padding(padding).padding(horizontal = 16.dp)) {
-        Spacer(Modifier.height(10.dp))
-        ScreenHeader(tr("Catalogue", "कैटलॉग"), onBack, onSync, syncing, live, onShare = onShareCatalog)
-        Spacer(Modifier.height(8.dp))
+    Column(Modifier.fillMaxSize().background(Color(0xFFFFFBF5)).padding(padding).padding(horizontal = 12.dp)) {
+        Row(Modifier.fillMaxWidth().height(56.dp), verticalAlignment = Alignment.CenterVertically) {
+            IconButton(onClick = onBack, modifier = Modifier.size(44.dp)) {
+                Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = tr("Back", "वापस"), tint = Color(0xFF062B49), modifier = Modifier.size(24.dp))
+            }
+            Text(tr("Catalogue", "कैटलॉग"), Modifier.weight(1f), color = Color(0xFF062B49), fontSize = 22.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+            IconButton(onClick = onShareCatalog, modifier = Modifier.size(44.dp)) {
+                Icon(Icons.Rounded.Share, contentDescription = tr("Share catalogue", "कैटलॉग शेयर करें"), tint = Color(0xFF062B49), modifier = Modifier.size(24.dp))
+            }
+            IconButton(onClick = onSync, enabled = live && !syncing, modifier = Modifier.size(44.dp)) {
+                if (syncing) androidx.compose.material3.CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp, color = Color(0xFF062B49))
+                else Icon(Icons.Rounded.Refresh, contentDescription = tr("Sync catalogue", "कैटलॉग सिंक करें"), tint = if (live) Color(0xFF062B49) else Muted, modifier = Modifier.size(24.dp))
+            }
+        }
         OutlinedTextField(
             value = query,
             onValueChange = onQuery,
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier.fillMaxWidth().height(50.dp),
             singleLine = true,
-            textStyle = androidx.compose.ui.text.TextStyle(fontSize = 17.sp),
-            placeholder = { Text(tr("Search cloth name or code", "कपड़े का नाम या कोड खोजें"), fontSize = 15.sp) },
-            leadingIcon = { Icon(Icons.Rounded.Search, null) },
+            textStyle = androidx.compose.ui.text.TextStyle(fontSize = 14.sp),
+            placeholder = { Text(tr("Search cloth name or code", "कपड़े का नाम या कोड खोजें"), fontSize = 14.sp) },
+            leadingIcon = { Icon(Icons.Rounded.Search, null, modifier = Modifier.size(22.dp)) },
             trailingIcon = {
-                IconButton(onClick = onScan, modifier = Modifier.size(46.dp)) {
-                    Icon(Icons.Rounded.QrCode2, contentDescription = tr("Scan clothes", "कपड़े स्कैन करें"), tint = Teal, modifier = Modifier.size(26.dp))
+                IconButton(onClick = onScan, modifier = Modifier.size(44.dp)) {
+                    Icon(Icons.Rounded.QrCode2, contentDescription = tr("Scan clothes", "कपड़े स्कैन करें"), tint = Teal, modifier = Modifier.size(22.dp))
                 }
             },
-            shape = RoundedCornerShape(15.dp)
+            shape = RoundedCornerShape(14.dp)
         )
-        Spacer(Modifier.height(9.dp))
+        Spacer(Modifier.height(8.dp))
         Row(
             modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(7.dp)
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
             CatalogFilterChip(tr("All", "सभी"), selectedFilter == CatalogFilter.All) { selectedFilter = CatalogFilter.All }
             CatalogFilterChip("${tr("Available", "उपलब्ध")} $availableCount", selectedFilter == CatalogFilter.Available) { selectedFilter = CatalogFilter.Available }
@@ -246,7 +271,7 @@ fun CatalogScreen(
 
         if (selectingForPrint) {
             Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Row(Modifier.fillMaxWidth().height(48.dp), verticalAlignment = Alignment.CenterVertically) {
                     Text(
                         tr("${selectedProducts.size} selected · $pendingLabels unprinted", "${selectedProducts.size} चुने · $pendingLabels बिना प्रिंट"),
                         color = Ink,
@@ -295,7 +320,7 @@ fun CatalogScreen(
                 }
             }
         } else {
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Row(Modifier.fillMaxWidth().height(48.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text(tr("$pendingLabels labels pending", "$pendingLabels लेबल बाकी"), color = Ink, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
                 TextButton(onClick = { selectingForPrint = true; selectedSkus.clear(); labelCopies.clear() }, contentPadding = PaddingValues(horizontal = 4.dp)) {
                     Icon(Icons.Rounded.Print, contentDescription = null, tint = Color(0xFFB64B15), modifier = Modifier.size(17.dp))
@@ -439,19 +464,14 @@ private fun CatalogFilterChip(label: String, selected: Boolean, alertColor: Bool
         else -> Color(0xFFD9E0E8)
     }
     Surface(
-        modifier = Modifier.clickable(onClick = onClick),
+        modifier = Modifier.height(34.dp).clickable(onClick = onClick),
         shape = CircleShape,
         color = bgColor,
         border = if (borderColor != null) BorderStroke(1.dp, borderColor) else null
     ) {
-        Text(
-            label,
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
-            color = textColor,
-            fontSize = 12.sp,
-            fontWeight = FontWeight.SemiBold,
-            maxLines = 1
-        )
+        Box(Modifier.height(34.dp), contentAlignment = Alignment.Center) {
+            Text(label, modifier = Modifier.padding(horizontal = 10.dp), color = textColor, fontSize = 12.sp, fontWeight = FontWeight.Medium, maxLines = 1)
+        }
     }
 }
 
@@ -478,252 +498,109 @@ internal fun CatalogProductRow(
 ) {
     val qrBitmap = if (showStockAndQr) remember(product.sku) { createQrBitmap(product.sku).asImageBitmap() } else null
     val priceUnit = product.priceUnit()
-    val price = "₹${product.price} / ${if (priceUnit == "PIECE") "pc" else unitShort(priceUnit)}"
     val stockUnit = product.quantityUnit()
-    val stockAmount = "${formatQuantity(product.stock)}${if (stockUnit == "PIECE") "" else " ${unitShort(stockUnit)}"}"
-    val stockStatus = when {
-        product.stock <= 0.0 -> tr("Out of stock", "स्टॉक ख़त्म")
-        else -> tr("in stock", "स्टॉक में")
+    val stockAmount = "${formatQuantity(product.stock)} ${if (stockUnit == "PIECE") "pcs" else unitShort(stockUnit)}"
+    val stockBackground = when {
+        product.stock <= 0.0 -> Color(0xFFFEE2E2)
+        product.stock <= LOW_STOCK_THRESHOLD -> Color(0xFFFEF0C3)
+        else -> Color(0xFFDCFCE7)
     }
-    val rowColor = if (selectionMode && selected) Color(0xFFFFF7E4) else Color.White
-    val rowBorder = if (selectionMode && selected) Color(0xFFF0D49B) else Color(0xFFE1E7EE)
+    val stockText = when {
+        product.stock <= 0.0 -> Color(0xFF991B1B)
+        product.stock <= LOW_STOCK_THRESHOLD -> Color(0xFF7A5100)
+        else -> Color(0xFF166534)
+    }
+    val rowColor = if (selectionMode && selected) Color(0xFFFFF7E4) else Color(0xFFFFFFFF)
+    val rowBorder = if (selectionMode && selected) Color(0xFFF0D49B) else Color(0xFFDDE2E8)
     val isOutOfStock = product.stock <= 0.0
     val isLowStock = product.stock > 0.0 && product.stock <= LOW_STOCK_THRESHOLD
-    BoxWithConstraints(Modifier.fillMaxWidth().padding(bottom = 10.dp)) {
-        // Every card dimension and text size shares one scale based on its actual width.
-        val scale = ((maxWidth.value / 360f) * 1.1f).coerceIn(0.85f, 1.45f)
+    BoxWithConstraints(Modifier.fillMaxWidth().padding(bottom = 8.dp)) {
+        val scale = ((maxWidth.value / 366f)).coerceIn(0.85f, 1.15f)
         fun dpSize(value: Float) = (value * scale).dp
-        fun spSize(value: Float) = (value * scale).sp
-
-        val thumbSize = dpSize(if (showLeftCheckbox) 80f else 100f)
-        val actionWidth = dpSize(if (showLeftCheckbox) 58f else if (onAddVariant != null) 96f else 64f)
-        val actionHeight = dpSize(if (showLeftCheckbox) 26f else if (onAddVariant != null) 48f else 30f)
-        val qrSize = dpSize(54f)
-        val gap = dpSize(10f)
-        val padding = dpSize(10f)
-        val smallPhone = maxWidth < 390.dp
-        val actionFontSize = spSize(if (showLeftCheckbox) 10f else if (onAddVariant != null) 13f else if (smallPhone) 10f else 11f)
+        fun spSize(value: Float) = value.sp
+        val thumbSize = if (showLeftCheckbox) 80.dp else 110.dp
+        val actionWidth = 70.dp
+        val qrSize = 60.dp
+        val padding = 10.dp
 
         Surface(
-            modifier = Modifier.fillMaxWidth().clickable {
+            modifier = Modifier.fillMaxWidth().heightIn(min = 132.dp).clickable {
                 if (selectionMode) onToggleSelection() else onDetails()
             },
-            shape = RoundedCornerShape(dpSize(18f)),
+            shape = RoundedCornerShape(14.dp),
             color = rowColor,
-            border = BorderStroke(dpSize(1f), rowBorder)
+            border = BorderStroke(1.dp, rowBorder),
+            shadowElevation = 0.dp
         ) {
             Column(Modifier.padding(padding)) {
                 Row(
                     Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(gap),
                     verticalAlignment = Alignment.Top
                 ) {
-                    if (showLeftCheckbox) {
-                        Row(
-                            verticalAlignment = Alignment.Top,
-                            horizontalArrangement = Arrangement.spacedBy(0.dp)
+                    Box(Modifier.size(thumbSize).clip(RoundedCornerShape(10.dp))) {
+                        BillClothThumbnail(product, imageLoader, Modifier.fillMaxSize())
+                        if (showStockAndQr) Surface(
+                            modifier = Modifier.align(Alignment.BottomStart).padding(start = 5.dp, bottom = 5.dp),
+                            shape = RoundedCornerShape(11.dp), color = stockBackground
                         ) {
-                            Checkbox(
-                                checked = stockSelected,
-                                onCheckedChange = { onAddStock() },
-                                colors = androidx.compose.material3.CheckboxDefaults.colors(
-                                    checkedColor = Color(0xFF217A45)
-                                ),
-                                modifier = Modifier
-                                    .align(Alignment.Top)
-                                    .size(22.dp)
-                            )
-                            Column(
-                                modifier = Modifier.width(thumbSize),
-                                horizontalAlignment = Alignment.CenterHorizontally
-                            ) {
-                                Box(Modifier.size(thumbSize).clip(RoundedCornerShape(dpSize(12f)))) {
-                                    BillClothThumbnail(product, imageLoader, Modifier.fillMaxSize())
-                                }
-                            }
-                        }
-                    } else {
-                        Column(
-                            modifier = Modifier.width(thumbSize),
-                            horizontalAlignment = Alignment.CenterHorizontally
-                        ) {
-                            Box(Modifier.size(thumbSize).clip(RoundedCornerShape(dpSize(12f)))) {
-                                BillClothThumbnail(product, imageLoader, Modifier.fillMaxSize())
-                            }
+                            Text(stockAmount, Modifier.height(22.dp).padding(horizontal = 8.dp), color = stockText, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
                         }
                     }
-
-                    Column(
-                        modifier = Modifier.weight(1f),
-                        verticalArrangement = Arrangement.Center
-                    ) {
-                        Text(
-                            product.name,
-                            color = Ink,
-                            fontSize = spSize(if (smallPhone) 18f else 20f),
-                            lineHeight = spSize(if (smallPhone) 22f else 24f),
-                            fontWeight = FontWeight.Bold,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        Text(
-                            product.sku,
-                            color = Muted,
-                            fontSize = spSize(if (smallPhone) 13f else 14f),
-                            lineHeight = spSize(17f),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        Text(
-                            product.sizeVariant.ifBlank { tr("One size", "एक साइज़") },
-                            color = Muted,
-                            fontSize = spSize(if (smallPhone) 15f else 18f),
-                            lineHeight = spSize(20f),
-                            fontWeight = FontWeight.SemiBold,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        Row(
-                            Modifier.fillMaxWidth().padding(top = dpSize(3f)),
-                            horizontalArrangement = Arrangement.spacedBy(dpSize(5f)),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text(
-                                price,
-                                color = Color(0xFFC94A13),
-                                fontSize = spSize(if (smallPhone) 18f else 20f),
-                                lineHeight = spSize(24f),
-                                fontWeight = FontWeight.ExtraBold,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f)
-                            )
-                            if (showStockAndQr) Column(horizontalAlignment = Alignment.End) {
-                                Text(
-                                    stockAmount,
-                                    color = when {
-                                        isOutOfStock -> Color(0xFFAD352E)
-                                        isLowStock -> Color(0xFF8A6300)
-                                        else -> Color(0xFF173B60)
-                                    },
-                                    fontSize = spSize(if (smallPhone) 16f else 18f),
-                                    lineHeight = spSize(21f),
-                                    fontWeight = FontWeight.ExtraBold,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    textAlign = TextAlign.End
-                                )
-                                Text(
-                                    stockStatus,
-                                    color = when {
-                                        isOutOfStock -> Color(0xFFAD352E)
-                                        isLowStock -> Color(0xFF8A6300)
-                                        else -> Muted
-                                    },
-                                    fontSize = spSize(11f),
-                                    lineHeight = spSize(14f),
-                                    maxLines = 1
-                                )
+                    Spacer(Modifier.width(10.dp))
+                    Column(Modifier.weight(1f).align(Alignment.CenterVertically), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                        Text(product.name, color = Color(0xFF062B49), fontSize = 16.sp, lineHeight = 19.sp, fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        Text(product.sku, color = Color(0xFF656D78), fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Row(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Surface(shape = RoundedCornerShape(5.dp), color = Color(0xFFF0F1F3)) {
+                                Text(product.sizeVariant.ifBlank { tr("One size", "एक साइज़") }, Modifier.heightIn(min = 20.dp).padding(horizontal = 6.dp), color = Color(0xFF41464D), fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                            }
+                            if (product.gender.isNotBlank()) Surface(shape = RoundedCornerShape(5.dp), color = Color(0xFFE1EEFF)) {
+                                Text(product.gender, Modifier.heightIn(min = 20.dp).padding(horizontal = 6.dp), color = Color(0xFF103D68), fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
                             }
                         }
+                        Row(Modifier.padding(top = 3.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text("₹${product.price}", color = Color(0xFFB9470A), fontSize = 17.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+                            Text("/ ${if (priceUnit == "PIECE") "pc" else unitShort(priceUnit)}", color = Color(0xFF41464D), fontSize = 14.sp, fontWeight = FontWeight.Medium, maxLines = 1)
+                        }
                     }
-
-                    // Single stock-add action at the top right; QR sits immediately below it.
-                    Column(
-                        modifier = Modifier.width(actionWidth),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(dpSize(4f))
-                    ) {
-                        if (showLeftCheckbox && onAddVariant != null) {
-                            Button(
-                                onClick = onAddVariant,
-                                modifier = Modifier.fillMaxWidth().height(actionHeight),
-                                shape = CircleShape,
-                                contentPadding = PaddingValues(horizontal = dpSize(2f), vertical = 0.dp),
-                                colors = androidx.compose.material3.ButtonDefaults.buttonColors(
-                                    containerColor = Color(0xFF173B60),
-                                    contentColor = Color.White
-                                )
-                            ) {
-                                Icon(if (variantSelected) Icons.Rounded.Check else Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(dpSize(12f)))
-                                Spacer(Modifier.width(dpSize(1f)))
-                                Text(tr("Variant", "वेरिएंट"), fontSize = actionFontSize, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                    Spacer(Modifier.width(9.dp))
+                    Box(Modifier.width(1.dp).height(100.dp).background(Color(0xFFDDE2E8)).align(Alignment.CenterVertically))
+                    Spacer(Modifier.width(9.dp))
+                    Column(Modifier.width(actionWidth), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        when {
+                            selectionMode -> Box(Modifier.fillMaxWidth().height(48.dp), contentAlignment = Alignment.Center) {
+                                Checkbox(checked = selected, onCheckedChange = { onToggleSelection() }, modifier = Modifier.size(30.dp))
                             }
-                        } else if (onAddVariant != null) {
-                            data class ActionItem(val label: String, val checked: Boolean, val onClick: () -> Unit, val activeColor: Color)
-                            listOf(
-                                ActionItem(actionLabel, stockSelected, onAddStock, Color(0xFF217A45)),
-                                ActionItem(tr("Variant", "वेरिएंट"), variantSelected, onAddVariant, Color(0xFF1565C0))
-                            ).forEach { (label, checked, onClick, activeColor) ->
-                                val color = if (checked) activeColor else Ink
-                                OutlinedButton(
-                                    onClick = onClick,
-                                    modifier = Modifier.fillMaxWidth().height(actionHeight),
-                                    shape = CircleShape,
-                                    contentPadding = PaddingValues(horizontal = dpSize(3f), vertical = 0.dp),
-                                    border = BorderStroke(dpSize(1f), color),
-                                    colors = androidx.compose.material3.ButtonDefaults.outlinedButtonColors(
-                                        containerColor = if (checked) (if (activeColor == Color(0xFF1565C0)) Color(0xFFE3F2FD) else Color(0xFFE1F2E5)) else Color.Transparent,
-                                        contentColor = color
-                                    )
-                                ) {
-                                    Icon(if (checked) Icons.Rounded.Check else Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(dpSize(14f)))
-                                    Spacer(Modifier.width(dpSize(2f)))
-                                    Text(label, fontSize = actionFontSize, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                            onAddVariant != null -> Box(Modifier.fillMaxWidth().height(48.dp).clickable(onClick = onAddVariant), contentAlignment = Alignment.Center) {
+                                Surface(Modifier.fillMaxWidth().height(32.dp), shape = RoundedCornerShape(16.dp), color = Color(0xFF062F53)) {
+                                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.Center) {
+                                        Icon(Icons.Rounded.Add, null, tint = Color.White, modifier = Modifier.size(16.dp)); Spacer(Modifier.width(2.dp))
+                                        Text(tr("Variant", "वेरिएंट"), color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                                    }
                                 }
                             }
-                        } else if (selectionMode) {
-                            Checkbox(
-                                checked = selected,
-                                onCheckedChange = { onToggleSelection() },
-                                modifier = Modifier.size(dpSize(30f))
-                            )
-                        } else if (isAdministrator) {
-                            Button(
-                                onClick = onAddStock,
-                                modifier = Modifier.fillMaxWidth().height(actionHeight),
-                                shape = CircleShape,
-                                contentPadding = PaddingValues(horizontal = dpSize(4f), vertical = 0.dp),
-                                colors = androidx.compose.material3.ButtonDefaults.buttonColors(
-                                    containerColor = Color(0xFF173B60),
-                                    contentColor = Color.White
-                                )
-                            ) {
-                                Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(dpSize(14f)))
-                                Spacer(Modifier.width(dpSize(2f)))
-                                Text(actionLabel, fontSize = actionFontSize, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                            isAdministrator -> Box(Modifier.fillMaxWidth().height(48.dp).clickable(onClick = onAddStock), contentAlignment = Alignment.Center) {
+                                Surface(Modifier.fillMaxWidth().height(32.dp), shape = RoundedCornerShape(16.dp), color = Color(0xFF062F53)) {
+                                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.Center) {
+                                        Icon(Icons.Rounded.Add, null, tint = Color.White, modifier = Modifier.size(16.dp)); Spacer(Modifier.width(2.dp))
+                                        Text(actionLabel, color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                                    }
+                                }
                             }
-                        } else if ((isOutOfStock || isLowStock) && !isAdministrator) {
-                            OutlinedButton(
-                                onClick = onRequestRestock,
-                                modifier = Modifier.fillMaxWidth().height(dpSize(30f)),
-                                shape = CircleShape,
-                                contentPadding = PaddingValues(horizontal = dpSize(2f), vertical = 0.dp),
-                                border = BorderStroke(dpSize(1f), Color(0xFFE8D090))
-                            ) {
-                                Text(
-                                    tr("Restock", "री-स्टॉक"),
-                                    color = Color(0xFF7A5100),
-                                    fontSize = spSize(if (smallPhone) 10f else 11f),
-                                    fontWeight = FontWeight.SemiBold,
-                                    maxLines = 1
-                                )
+                            isOutOfStock || isLowStock -> Box(Modifier.fillMaxWidth().height(48.dp).clickable(onClick = onRequestRestock), contentAlignment = Alignment.Center) {
+                                Surface(Modifier.fillMaxWidth().height(32.dp), shape = RoundedCornerShape(16.dp), color = Color(0xFFFEF0C3)) {
+                                    Box(contentAlignment = Alignment.Center) { Text(tr("Restock", "स्टॉक"), color = Color(0xFF7A5100), fontSize = 12.sp, fontWeight = FontWeight.SemiBold) }
+                                }
                             }
-                        } else {
-                            Spacer(Modifier.height(dpSize(30f)))
+                            else -> Spacer(Modifier.height(48.dp))
                         }
                         if (qrBitmap != null) Surface(
                             modifier = Modifier.size(qrSize).clickable(onClick = onShowQr),
-                            shape = RoundedCornerShape(dpSize(12f)),
-                            color = Color.White,
-                            border = BorderStroke(dpSize(1f), Color(0xFFD6E1EB))
+                            shape = RoundedCornerShape(8.dp), color = Color.White,
+                            border = BorderStroke(1.dp, Color(0xFFDDE2E8))
                         ) {
                             Box(contentAlignment = Alignment.Center) {
-                                Image(
-                                    qrBitmap,
-                                    contentDescription = tr("Show QR code", "QR कोड दिखाएँ"),
-                                    modifier = Modifier.size(qrSize - dpSize(8f))
-                                )
+                                Image(qrBitmap, contentDescription = tr("Show QR code", "QR कोड दिखाएँ"), modifier = Modifier.size(50.dp))
                             }
                         }
                     }

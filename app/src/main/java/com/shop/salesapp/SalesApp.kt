@@ -312,6 +312,7 @@ internal fun SalesApp(operationScope: CoroutineScope) {
     var productName by remember { mutableStateOf("") }
     var productSizeVariant by remember { mutableStateOf("") }
     var productCategory by remember { mutableStateOf("") }
+    var productGender by remember { mutableStateOf("") }
     var productImageBase64 by remember { mutableStateOf("") }
     var productImageBitmap by remember { mutableStateOf<Bitmap?>(null) }
     var sellingPrice by remember { mutableStateOf("") }
@@ -522,6 +523,7 @@ internal fun SalesApp(operationScope: CoroutineScope) {
                 name = productName,
                 sizeVariant = productSizeVariant,
                 category = productCategory,
+                gender = productGender,
                 price = sellingPrice,
                 cost = unitCost,
                 stock = openingStock,
@@ -651,6 +653,7 @@ internal fun SalesApp(operationScope: CoroutineScope) {
         productName = draft?.name.orEmpty()
         productSizeVariant = draft?.sizeVariant.orEmpty()
         productCategory = draft?.category.orEmpty()
+        productGender = draft?.gender.orEmpty()
         sellingPrice = draft?.price.orEmpty()
         unitCost = draft?.cost.orEmpty()
         openingStock = draft?.stock.orEmpty()
@@ -755,7 +758,7 @@ internal fun SalesApp(operationScope: CoroutineScope) {
         NewClothFormDraftCache.clear(context, variantSourceSku)
         createdQrSku = null
         productImageBase64 = ""; productImageBitmap = null
-        productName = ""; productSizeVariant = ""; productCategory = ""; sellingPrice = ""; unitCost = ""; openingStock = ""; fractionalQuantity = false; productUnit = ""; productPricingUnit = ""
+        productName = ""; productSizeVariant = ""; productCategory = ""; productGender = ""; sellingPrice = ""; unitCost = ""; openingStock = ""; fractionalQuantity = false; productUnit = ""; productPricingUnit = ""
         if (variantSourceSku != null) {
             variantSourceSku = null
             variantSourceImageId = ""
@@ -1527,6 +1530,7 @@ internal fun SalesApp(operationScope: CoroutineScope) {
         fractionalQuantity: Boolean,
         unit: String,
         pricingUnit: String,
+        gender: String,
         onComplete: (Boolean) -> Unit
     ) {
         val token = idToken
@@ -1538,7 +1542,7 @@ internal fun SalesApp(operationScope: CoroutineScope) {
         operationScope.launch {
             runCatchingCancellable {
                 withContext(Dispatchers.IO) {
-                    api.updateProduct(token, product.sku, name, category, price, fractionalQuantity, unit, sizeVariant, pricingUnit, cost)
+                    api.updateProduct(token, product.sku, name, category, price, fractionalQuantity, unit, sizeVariant, pricingUnit, cost, gender)
                     api.products(token, "")
                 }
             }.onSuccess { fresh ->
@@ -2241,6 +2245,7 @@ internal fun SalesApp(operationScope: CoroutineScope) {
                     fractionalQuantity = fractionalQuantity,
                     unit = productUnit,
                     pricingUnit = productPricingUnit,
+                    gender = productGender,
                     photo = productImageBitmap,
                     variantMode = variantSourceSku != null,
                     loadingVariantPhoto = loadingVariantPhoto,
@@ -2265,11 +2270,13 @@ internal fun SalesApp(operationScope: CoroutineScope) {
                         if (productPricingUnit !in allowedPriceUnits) productPricingUnit = ""
                     },
                     onPricingUnit = { productPricingUnit = it },
+                    onGender = { productGender = it },
                     onBack = { navigateBack() },
                     onClear = {
                         productName = ""
                         productSizeVariant = ""
                         productCategory = ""
+                        productGender = ""
                         sellingPrice = ""
                         unitCost = ""
                         openingStock = ""
@@ -2284,6 +2291,7 @@ internal fun SalesApp(operationScope: CoroutineScope) {
                     onSave = {
                         val token = idToken
                         if (!api.isConfigured) message = "Connect the Shop API before saving clothes."
+                        else if (productGender.isBlank()) message = "Choose a gender before saving this cloth."
                         else if (productCategory.isBlank()) message = "Choose a category before saving this cloth."
                         else if (productUnit.isBlank()) message = "Choose what this cloth is sold in."
                         else if (productPricingUnit.isBlank()) message = "Choose what the price is measured in."
@@ -2294,12 +2302,12 @@ internal fun SalesApp(operationScope: CoroutineScope) {
                             try {
                                 runCatchingCancellable {
                                     withContext(Dispatchers.IO) {
-                                        api.createProduct(token, productName, productCategory, sellingPrice.toDouble(), unitCost.toDouble(), openingStock.toDouble(), productImageBase64, fractionalQuantity, productUnit, productPricingUnit, productSizeVariant)
+                                        api.createProduct(token, productName, productCategory, sellingPrice.toDouble(), unitCost.toDouble(), openingStock.toDouble(), productImageBase64, fractionalQuantity, productUnit, productPricingUnit, productSizeVariant, productGender)
                                     }
                                 }.onSuccess { created ->
                                     NewClothFormDraftCache.clear(context, variantSourceSku)
                                     val addedDate = created.dateAdded.ifBlank { java.time.LocalDate.now(java.time.ZoneId.of("Asia/Kolkata")).toString() }
-                                    val newProduct = Product(created.sku, created.name, productCategory, created.price, created.stock, created.imageId, true, created.fractionalQuantity, created.unit, created.pricingUnit, created.sizeVariant, addedDate, created.costPrice)
+                                    val newProduct = Product(created.sku, created.name, productCategory, created.price, created.stock, created.imageId, true, created.fractionalQuantity, created.unit, created.pricingUnit, created.sizeVariant, addedDate, created.costPrice, gender = created.gender)
                                     val merged = ProductCache.merge(products.toList(), listOf(newProduct))
                                     products.clear()
                                     products.addAll(merged)
@@ -2972,8 +2980,8 @@ internal fun SalesApp(operationScope: CoroutineScope) {
                             restoreNewClothDraft(product)
                             navigateTo(Screen.AddProduct)
                         },
-                        onEdit = { name, sizeVariant, category, price, cost, fractional, unit, pricingUnit, complete ->
-                            updateClothDetails(product, name, sizeVariant, category, price, cost, fractional, unit, pricingUnit, complete)
+                        onEdit = { name, sizeVariant, category, gender, price, cost, fractional, unit, pricingUnit, complete ->
+                            updateClothDetails(product, name, sizeVariant, category, price, cost, fractional, unit, pricingUnit, gender, complete)
                         },
                         onBack = { navigateBack() }
                     )

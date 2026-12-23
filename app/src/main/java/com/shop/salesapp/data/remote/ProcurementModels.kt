@@ -16,7 +16,8 @@ data class PurchaseLine(
     val unitCost: Double, val sellingPrice: Int, val sourceSku: String = "", val originalSellingPrice: Int? = null,
     val imageBase64: String = "", val fractionalQuantity: Boolean = unit != "PIECE",
     /** Records opening stock against a supplier purchase without receiving it again. */
-    val mapExistingStock: Boolean = false
+    val mapExistingStock: Boolean = false,
+    val gender: String = ""
 ) {
     val lineTotal: Double
         get() = java.math.BigDecimal.valueOf(if (unit == pricingUnit) quantity else measureQuantity)

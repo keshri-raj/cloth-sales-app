@@ -24,7 +24,8 @@ data class Product(
     val dateAdded: String = "",
     val costPrice: Int = 0,
     val lastPurchaseRate: Double? = null,
-    val baseSellingPrice: Int? = null
+    val baseSellingPrice: Int? = null,
+    val gender: String = ""
 )
 data class ShopSession(val email: String, val role: String)
 data class DeletionRequest(
@@ -41,7 +42,7 @@ data class DeletionRequest(
 )
 
 data class ShopCustomer(val id: String, val name: String, val phone: String, val email: String, val customerType: String = "Retail")
-data class CreatedProduct(val sku: String, val name: String, val price: Int, val stock: Double, val imageId: String, val fractionalQuantity: Boolean = false, val unit: String = if (fractionalQuantity) "METRE" else "PIECE", val pricingUnit: String = "", val sizeVariant: String = "", val dateAdded: String = "", val costPrice: Int = 0)
+data class CreatedProduct(val sku: String, val name: String, val price: Int, val stock: Double, val imageId: String, val fractionalQuantity: Boolean = false, val unit: String = if (fractionalQuantity) "METRE" else "PIECE", val pricingUnit: String = "", val sizeVariant: String = "", val dateAdded: String = "", val costPrice: Int = 0, val gender: String = "")
 data class CreatedInvoice(
     val invoiceNumber: String, val total: Int, val pdfUrl: String, val paid: Int, val due: Int,
     val paymentMode: String, val subtotal: Int, val discount: Int, val items: List<InvoiceLine>,
@@ -187,7 +188,8 @@ class ShopApiClient(baseUrl: String) {
                 dateAdded = row.optString("dateAdded"),
                 costPrice = row.optDouble("costPrice").toInt(),
                 lastPurchaseRate = row.optDouble("lastPurchaseRate").takeIf { it.isFinite() },
-                baseSellingPrice = row.optInt("baseSellingPrice", -1).takeIf { it >= 0 }
+                baseSellingPrice = row.optInt("baseSellingPrice", -1).takeIf { it >= 0 },
+                gender = row.optString("gender")
             )
         }
     }
@@ -227,7 +229,8 @@ class ShopApiClient(baseUrl: String) {
         unit: String,
         sizeVariant: String = "",
         pricingUnit: String = unit,
-        unitCost: Int? = null
+        unitCost: Int? = null,
+        gender: String = ""
     ) {
         request("updateProduct", idToken, JSONObject()
             .put("sku", sku)
@@ -237,7 +240,7 @@ class ShopApiClient(baseUrl: String) {
             .put("fractionalQuantity", fractionalQuantity)
             .put("unit", unit)
             .put("pricingUnit", pricingUnit)
-            .put("sizeVariant", sizeVariant).apply { unitCost?.let { put("unitCost", it) } })
+            .put("sizeVariant", sizeVariant).put("gender", gender).apply { unitCost?.let { put("unitCost", it) } })
     }
 
     fun addStockAdjustment(idToken: String, sku: String, quantity: Double, reason: String, unitCost: Double) {
@@ -380,6 +383,7 @@ class ShopApiClient(baseUrl: String) {
                 .put("quantity", item.quantity).put("measureQuantity", item.measureQuantity)
                 .put("unitCost", item.unitCost).put("sellingPrice", item.sellingPrice).put("sourceSku", item.sourceSku).put("originalSellingPrice", item.originalSellingPrice ?: JSONObject.NULL)
                 .put("imageBase64", item.imageBase64).put("fractionalQuantity", item.fractionalQuantity)
+                .put("gender", item.gender)
                 .put("mapExistingStock", item.mapExistingStock)
         })
         val result = request("createProcurement", idToken, JSONObject()
@@ -546,7 +550,8 @@ class ShopApiClient(baseUrl: String) {
         fractionalQuantity: Boolean = false,
         unit: String = if (fractionalQuantity) "METRE" else "PIECE",
         pricingUnit: String = "",
-        sizeVariant: String = ""
+        sizeVariant: String = "",
+        gender: String = ""
     ): CreatedProduct {
         val body = JSONObject()
             .put("name", name)
@@ -558,9 +563,10 @@ class ShopApiClient(baseUrl: String) {
             .put("unit", unit)
             .put("pricingUnit", pricingUnit)
             .put("sizeVariant", sizeVariant)
+            .put("gender", gender)
             .put("imageBase64", imageBase64)
         val row = request("createProduct", idToken, body)
-        return CreatedProduct(row.optString("sku"), row.optString("name"), row.optDouble("price").toInt(), row.optDouble("stock"), row.optString("imageId"), row.optBoolean("fractionalQuantity", fractionalQuantity), row.optString("unit").ifBlank { unit }, row.optString("pricingUnit", pricingUnit), row.optString("sizeVariant", sizeVariant), row.optString("dateAdded"), row.optDouble("costPrice").toInt())
+        return CreatedProduct(row.optString("sku"), row.optString("name"), row.optDouble("price").toInt(), row.optDouble("stock"), row.optString("imageId"), row.optBoolean("fractionalQuantity", fractionalQuantity), row.optString("unit").ifBlank { unit }, row.optString("pricingUnit", pricingUnit), row.optString("sizeVariant", sizeVariant), row.optString("dateAdded"), row.optDouble("costPrice").toInt(), row.optString("gender", gender))
     }
 
     fun createInvoice(

@@ -84,6 +84,7 @@ fun AddProductScreen(
     fractionalQuantity: Boolean,
     unit: String,
     pricingUnit: String,
+    gender: String = "",
     photo: Bitmap?,
     variantMode: Boolean = false,
     loadingVariantPhoto: Boolean = false,
@@ -99,12 +100,14 @@ fun AddProductScreen(
     onFractionalQuantity: (Boolean) -> Unit,
     onUnit: (String) -> Unit,
     onPricingUnit: (String) -> Unit,
+    onGender: (String) -> Unit = {},
     onBack: () -> Unit,
     onClear: () -> Unit,
     onSave: () -> Unit
 ) {
     var priceTarget by remember { mutableStateOf<PriceTarget?>(null) }
     var categoryPickerOpen by remember { mutableStateOf(false) }
+    var genderPickerOpen by remember { mutableStateOf(false) }
     var categorySearch by remember { mutableStateOf("") }
     var showClearConfirmation by remember { mutableStateOf(false) }
     priceTarget?.let { target ->
@@ -206,6 +209,23 @@ fun AddProductScreen(
                     keyboardActions = KeyboardActions(onNext = { costFocus.requestFocus() }),
                     shape = RoundedCornerShape(14.dp)
                 )
+            }
+            Box(Modifier.fillMaxWidth().padding(horizontal = 18.dp)) {
+                OutlinedButton(
+                    onClick = { keyboard?.hide(); focusManager.clearFocus(); genderPickerOpen = true },
+                    modifier = Modifier.fillMaxWidth().height(50.dp),
+                    shape = RoundedCornerShape(14.dp),
+                    contentPadding = PaddingValues(horizontal = 14.dp)
+                ) {
+                    Text(gender.ifBlank { tr("Choose gender (required)", "लिंग चुनें (ज़रूरी)") }, Modifier.weight(1f), fontSize = 15.sp, color = if (gender.isBlank()) Muted else Ink)
+                    Text("⌄", fontSize = 20.sp, color = Ink)
+                }
+                androidx.compose.material3.DropdownMenu(expanded = genderPickerOpen, onDismissRequest = { genderPickerOpen = false }) {
+                    listOf("Men", "Women", "Unisex").forEach { choice ->
+                        val label = when (choice) { "Men" -> tr("Men", "पुरुष"); "Women" -> tr("Women", "महिला"); else -> tr("Unisex", "यूनिसेक्स") }
+                        androidx.compose.material3.DropdownMenuItem(text = { Text(label) }, onClick = { onGender(choice); genderPickerOpen = false })
+                    }
+                }
             }
             Box(Modifier.fillMaxWidth().padding(horizontal = 18.dp)) {
                 OutlinedButton(
@@ -318,7 +338,7 @@ fun AddProductScreen(
         }
         Button(
             onClick = onSave,
-            enabled = !saving && !loadingVariantPhoto && (!variantMode || sizeVariant.isNotBlank()) && name.isNotBlank() && category.isNotBlank() && unit.isNotBlank() && canEnterPrice && price.isNotBlank() && cost.isNotBlank() && validOpeningStock,
+            enabled = !saving && !loadingVariantPhoto && (!variantMode || sizeVariant.isNotBlank()) && name.isNotBlank() && gender.isNotBlank() && category.isNotBlank() && unit.isNotBlank() && canEnterPrice && price.isNotBlank() && cost.isNotBlank() && validOpeningStock,
             modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(horizontal = 18.dp, vertical = 10.dp).height(58.dp),
             shape = RoundedCornerShape(16.dp)
         ) {

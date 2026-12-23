@@ -13,7 +13,7 @@ const APP = {
   timeZone: 'Asia/Kolkata',
   invoiceFolderName: 'Sales App Invoices',
   sheets: {
-    Inventory: ['SKU', 'Product Name', 'Category', 'Supplier', 'Unit Cost', 'Selling Price', 'Opening Stock', 'Reorder Level', 'Purchased Qty', 'Sold Qty', 'Current Stock', 'Stock Value', 'Stock Status', 'QR Code', 'Image ID', 'Availability', 'Fractional Quantity', 'Unit', 'Pricing Unit', 'Size / Variant', 'Date Added', 'Last Purchase Rate', 'Last Base Selling Price', 'Last Adjusted Selling Price'],
+    Inventory: ['SKU', 'Product Name', 'Gender', 'Size / Variant', 'Category', 'Supplier', 'Unit Cost', 'Selling Price', 'Opening Stock', 'Reorder Level', 'Purchased Qty', 'Sold Qty', 'Current Stock', 'Stock Value', 'Stock Status', 'QR Code', 'Image ID', 'Availability', 'Fractional Quantity', 'Unit', 'Pricing Unit', 'Date Added', 'Last Purchase Rate', 'Last Base Selling Price', 'Last Adjusted Selling Price'],
     Customers: ['Customer ID', 'Customer Name', 'Phone', 'Email', 'City / Address', 'Customer Type', 'Total Orders', 'Total Spent', 'Last Purchase Date'],
     'Sales Invoices': ['Invoice #', 'Date', 'Customer ID', 'Customer Name', 'Items', 'Invoice Total', 'Gross Profit', 'Payment Mode', 'Invoice File', 'Customer Phone', 'Status', 'Miscellaneous Extra'],
     'Sales Items': ['Invoice #', 'Date', 'SKU', 'Product Name', 'Category', 'Quantity', 'Unit Price', 'Discount', 'Line Total', 'COGS', 'Gross Profit', 'Status', 'Unit', 'Pricing Unit', 'Measure Quantity'],
@@ -558,6 +558,7 @@ function updateProduct_(config, payload, adminEmail) {
   const sku = String(payload.sku || '').trim();
   const name = String(payload.name || '').trim();
   const sizeVariant = String(payload.sizeVariant || '').trim();
+  const gender = payload.gender === undefined ? null : normalizedGender_(payload.gender);
   const category = String(payload.category || 'Other').trim() || 'Other';
   const sellingPrice = Number(payload.sellingPrice);
   const unitCost = payload.unitCost === undefined ? null : Number(payload.unitCost);
@@ -567,19 +568,21 @@ function updateProduct_(config, payload, adminEmail) {
   const fractionalQuantity = payload.fractionalQuantity === true && unit !== 'PIECE';
   const allowedPricingUnits = unit === 'PIECE' ? ['PIECE', 'METRE', 'KG'] : [unit];
   if (allowedPricingUnits.indexOf(pricingUnit) < 0) throw apiError_('Price unit must match the metre or kg selling unit.', 400);
-  if (!sku || !name || name.length > 120 || sizeVariant.length > 80 || category.length > 100 || !Number.isInteger(sellingPrice) || sellingPrice < 0) {
+  if (!sku || !name || name.length > 120 || sizeVariant.length > 80 || category.length > 100 || (gender !== null && !gender) || !Number.isInteger(sellingPrice) || sellingPrice < 0) {
     throw apiError_('Enter a cloth name, category, and valid whole-rupee price.', 400);
   }
   ensureColumn_(config, 'Inventory', 'Fractional Quantity');
   ensureColumn_(config, 'Inventory', 'Unit');
   ensureColumn_(config, 'Inventory', 'Pricing Unit');
   ensureColumn_(config, 'Inventory', 'Size / Variant');
+  ensureColumn_(config, 'Inventory', 'Gender');
   const table = getTable_(config, 'Inventory');
   const row = table.rows.find(function (item) { return String(item.SKU || '').trim() === sku; });
   if (!row) throw apiError_('That cloth was not found in Shop.', 404);
   const duplicate = table.rows.find(function (item) {
     return String(item.SKU || '').trim() !== sku &&
       String(item['Product Name'] || '').trim().toLowerCase() === name.toLowerCase() &&
+      normalizedGender_(item.Gender) === (gender === null ? normalizedGender_(row.Gender) : gender) &&
       String(item['Size / Variant'] || '').trim().toLowerCase() === sizeVariant.toLowerCase();
   });
   if (duplicate) throw apiError_('That cloth name and size / variant already exist.', 409);
@@ -615,12 +618,13 @@ function updateProduct_(config, payload, adminEmail) {
     'Product Name': name, 'Size / Variant': sizeVariant, Category: category,
     'Selling Price': sellingPrice, 'Fractional Quantity': fractionalQuantity, Unit: unit, 'Pricing Unit': pricingUnit
   };
+  if (gender !== null) changes.Gender = gender;
   if (unitCost !== null) changes['Unit Cost'] = unitCost;
   Object.keys(changes).forEach(function(header) {
     cells.push({ table: table, rowNumber: row._rowNumber, header: header, value: changes[header] });
   });
   writeRecords_(config, plans, ['Inventory', 'Inventory Batches', 'Sales Items', 'Price History'], cells);
-  return { sku: sku, name: name, sizeVariant: sizeVariant, category: category, price: sellingPrice, fractionalQuantity: fractionalQuantity, unit: unit, pricingUnit: pricingUnit };
+  return { sku: sku, name: name, sizeVariant: sizeVariant, gender: gender || normalizedGender_(row.Gender), category: category, price: sellingPrice, fractionalQuantity: fractionalQuantity, unit: unit, pricingUnit: pricingUnit };
 }
 
 function ensureStockAdjustmentsSheet_(config) {
@@ -1072,6 +1076,7 @@ function allocateProcurementTransportation_(inputs, transportation) {
 
 function createProcurement_(config, payload, userEmail) {
   ensureProcurementSchema_(config);
+  ensureColumn_(config, 'Inventory', 'Gender');
   const requestId = String(payload.requestId || '').trim();
   if (!requestId || requestId.length > 120) throw apiError_('Purchase request is invalid.', 400);
   const tables = getTables_(config, ['Suppliers', 'Purchase Orders', 'Purchase Items', 'Supplier Payments', 'Inventory', 'Inventory Batches', 'Finance Entries']);
@@ -1125,7 +1130,7 @@ function createProcurement_(config, payload, userEmail) {
   const sellingPriceChanges = new Map();
   const costUpdates = new Map();
   const mappedOpeningStock = new Map();
-  const identities = new Set(inventory.rows.map(function(row) { return String(row['Product Name'] || '').trim().toLowerCase() + '|' + String(row['Size / Variant'] || '').trim().toLowerCase(); }));
+  const identities = new Set(inventory.rows.map(function(row) { return String(row['Product Name'] || '').trim().toLowerCase() + '|' + normalizedGender_(row.Gender).toLowerCase() + '|' + String(row['Size / Variant'] || '').trim().toLowerCase(); }));
   inputs.forEach(function(input, index) {
     if (!input || typeof input !== 'object') throw apiError_('Invalid purchase item.', 400);
     const sku = String(input.sku || '').trim();
@@ -1181,10 +1186,11 @@ function createProcurement_(config, payload, userEmail) {
       }
     } else {
       const name = String(input.name || '').trim(), variant = String(input.sizeVariant || '').trim(), category = String(input.category || '').trim();
+      const gender = normalizedGender_(input.gender);
       const unit = String(input.unit || '').trim(), pricingUnit = String(input.pricingUnit || '').trim();
       const sell = finalSellingPrice;
-      const identity = name.toLowerCase() + '|' + variant.toLowerCase();
-      if (!name || name.length > 120 || variant.length > 80 || !category || category.length > 100 || !Number.isInteger(sell) || sell < 0 ||
+      const identity = name.toLowerCase() + '|' + gender.toLowerCase() + '|' + variant.toLowerCase();
+      if (!name || name.length > 120 || variant.length > 80 || !category || category.length > 100 || !gender || !Number.isInteger(sell) || sell < 0 ||
           !['PIECE', 'METRE', 'KG'].includes(unit) || !(unit === 'PIECE' ? ['PIECE','METRE','KG'] : [unit]).includes(pricingUnit)) {
         throw apiError_('Enter name, category, valid units and selling price for the new SKU.', 400);
       }
@@ -1192,7 +1198,7 @@ function createProcurement_(config, payload, userEmail) {
       identities.add(identity);
       const newSku = newId_('SKU');
       const sourceProduct = input.sourceSku ? inventory.rows.find(function(row) { return String(row.SKU) === String(input.sourceSku); }) : null;
-      product = { SKU: newSku, 'Product Name': name, 'Size / Variant': variant, Category: category,
+      product = { SKU: newSku, 'Product Name': name, 'Size / Variant': variant, Gender: gender, Category: category,
         Supplier: String(supplierRow.Name), 'Unit Cost': roundedCost, 'Last Purchase Rate': cost, 'Selling Price': sell, 'Last Base Selling Price': baseSellingPrice,
         'Last Adjusted Selling Price': sell, 'Opening Stock': 0,
         'Fractional Quantity': unit !== 'PIECE' && input.fractionalQuantity !== false, Unit: unit, 'Pricing Unit': pricingUnit,
@@ -1666,6 +1672,14 @@ function normalizedProductUnit_(value, fractionalQuantity) {
   return fractionalQuantityEnabled_(fractionalQuantity) ? 'METRE' : 'PIECE';
 }
 
+function normalizedGender_(value) {
+  const gender = String(value || '').trim().toLowerCase();
+  if (gender === 'men' || gender === 'male') return 'Men';
+  if (gender === 'women' || gender === 'female') return 'Women';
+  if (gender === 'unisex') return 'Unisex';
+  return '';
+}
+
 function productUnit_(row) {
   return normalizedProductUnit_(row && row.Unit, row && row['Fractional Quantity']);
 }
@@ -1677,17 +1691,19 @@ function listProducts_(config, query) {
   ensureColumn_(config, 'Inventory', 'Unit');
   ensureColumn_(config, 'Inventory', 'Pricing Unit');
   ensureColumn_(config, 'Inventory', 'Size / Variant');
+  ensureColumn_(config, 'Inventory', 'Gender');
   ensureColumn_(config, 'Inventory', 'Date Added');
   const normalizedQuery = query.trim().toLowerCase();
   if (!normalizedQuery) voidOrphanedSalesItems_(config);
   const table = getTable_(config, 'Inventory');
   const products = table.rows.filter(function (row) {
-    return !normalizedQuery || String(row.SKU).toLowerCase().includes(normalizedQuery) || String(row['Product Name']).toLowerCase().includes(normalizedQuery) || String(row['Size / Variant'] || '').toLowerCase().includes(normalizedQuery);
+    return !normalizedQuery || String(row.SKU).toLowerCase().includes(normalizedQuery) || String(row['Product Name']).toLowerCase().includes(normalizedQuery) || String(row['Size / Variant'] || '').toLowerCase().includes(normalizedQuery) || String(row.Gender || '').toLowerCase().includes(normalizedQuery);
   }).slice(0, 1000).map(function (row) {
     return {
       sku: String(row.SKU),
       name: String(row['Product Name'] || ''),
       sizeVariant: String(row['Size / Variant'] || ''),
+      gender: normalizedGender_(row.Gender),
       dateAdded: productDateAdded_(row['Date Added']),
       category: String(row.Category || ''),
       price: Number(row['Selling Price'] || 0),
@@ -2562,9 +2578,11 @@ function createProduct_(config, payload) {
   ensureColumn_(config, 'Inventory', 'Unit');
   ensureColumn_(config, 'Inventory', 'Pricing Unit');
   ensureColumn_(config, 'Inventory', 'Size / Variant');
+  ensureColumn_(config, 'Inventory', 'Gender');
   ensureColumn_(config, 'Inventory', 'Date Added');
   const name = String(payload.name || '').trim();
   const sizeVariant = String(payload.sizeVariant || '').trim();
+  const gender = normalizedGender_(payload.gender);
   const category = String(payload.category || 'Other').trim() || 'Other';
   const sellingPrice = Number(payload.sellingPrice);
   const unitCost = Number(payload.unitCost || 0);
@@ -2572,12 +2590,13 @@ function createProduct_(config, payload) {
   const unit = normalizedProductUnit_(payload.unit, payload.fractionalQuantity);
   const pricingUnit = normalizedPricingUnit_(payload.pricingUnit) || unit;
   const fractionalQuantity = payload.fractionalQuantity === true && unit !== 'PIECE';
-  if (!name || name.length > 120 || sizeVariant.length > 80 || !Number.isFinite(sellingPrice) || sellingPrice < 0 || !Number.isFinite(unitCost) || unitCost < 0 || !Number.isFinite(stock) || stock < 0 || stock > 100000 || (!fractionalQuantity && !Number.isInteger(stock)) || (fractionalQuantity && Math.abs(stock * 1000 - Math.round(stock * 1000)) > 0.000001)) {
+  if (!name || name.length > 120 || sizeVariant.length > 80 || !gender || !Number.isFinite(sellingPrice) || sellingPrice < 0 || !Number.isFinite(unitCost) || unitCost < 0 || !Number.isFinite(stock) || stock < 0 || stock > 100000 || (!fractionalQuantity && !Number.isInteger(stock)) || (fractionalQuantity && Math.abs(stock * 1000 - Math.round(stock * 1000)) > 0.000001)) {
     throw apiError_('Enter a product name, valid prices, and a valid opening quantity.', 400);
   }
   const table = getTable_(config, 'Inventory');
   const duplicate = table.rows.find(function (row) {
     return String(row['Product Name'] || '').trim().toLowerCase() === name.toLowerCase() &&
+      normalizedGender_(row.Gender) === gender &&
       String(row['Size / Variant'] || '').trim().toLowerCase() === sizeVariant.toLowerCase();
   });
   if (duplicate) throw apiError_('That product name and size / variant already exist. SKU: ' + duplicate.SKU, 409);
@@ -2594,6 +2613,7 @@ function createProduct_(config, payload) {
       SKU: sku,
       'Product Name': name,
       'Size / Variant': sizeVariant,
+      Gender: gender,
       'Date Added': dateAdded,
       Category: category,
       Supplier: String(payload.supplier || '').trim(),
@@ -2610,7 +2630,7 @@ function createProduct_(config, payload) {
   }], cells = [];
   batchWritePlans_(batchTable, batches, plans, cells);
   writeRecords_(config, plans, ['Inventory', 'Inventory Batches'], cells);
-  return { sku: sku, name: name, sizeVariant: sizeVariant, dateAdded: dateAdded, price: sellingPrice, costPrice: unitCost, stock: stock, imageId: imageId, fractionalQuantity: fractionalQuantity, unit: unit, pricingUnit: pricingUnit, qrValue: sku };
+  return { sku: sku, name: name, sizeVariant: sizeVariant, gender: gender, dateAdded: dateAdded, price: sellingPrice, costPrice: unitCost, stock: stock, imageId: imageId, fractionalQuantity: fractionalQuantity, unit: unit, pricingUnit: pricingUnit, qrValue: sku };
 }
 
 function normalizedPricingUnit_(value) {
@@ -2951,7 +2971,7 @@ function getTables_(config, requestedTitles) {
     if (title === 'Inventory') {
       ensureSalesReturnsSheet_(config);
       ensureStockAdjustmentsSheet_(config);
-      ensureColumns_(config, title, ['Availability', 'Fractional Quantity', 'Unit', 'Pricing Unit', 'Size / Variant', 'Date Added', 'Last Purchase Rate', 'Last Base Selling Price', 'Last Adjusted Selling Price']);
+      ensureColumns_(config, title, ['Availability', 'Fractional Quantity', 'Unit', 'Pricing Unit', 'Size / Variant', 'Gender', 'Date Added', 'Last Purchase Rate', 'Last Base Selling Price', 'Last Adjusted Selling Price']);
     }
     if (title === 'Sales Invoices' || title === 'Sales Items') ensureColumn_(config, title, 'Status');
   });

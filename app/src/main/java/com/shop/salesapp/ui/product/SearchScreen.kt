@@ -98,11 +98,7 @@ fun SearchScreen(
     val keyboard = LocalSoftwareKeyboardController.current
     val results = (if (query.isBlank()) products else products.filter {
             it.name.contains(query, ignoreCase = true) || it.sku.contains(query, ignoreCase = true)
-    }).sortedWith(
-        compareBy<Product, String>(String.CASE_INSENSITIVE_ORDER) { it.name.trim() }
-            .thenComparator { first, second -> compareProductSizes(first.sizeVariant, second.sizeVariant) }
-            .thenBy { it.sku }
-    )
+    }).sortedWith(::compareCatalogProducts)
     Column(Modifier.fillMaxSize().padding(padding).padding(horizontal = 18.dp)) {
         Spacer(Modifier.height(14.dp))
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -311,6 +307,7 @@ fun BillSearchProductCard(
                     }
                 }
                 Text(product.sizeVariant.ifBlank { " " }, fontSize = 12.sp, color = Muted, maxLines = 1)
+                if (product.gender.isNotBlank()) Text(product.gender, fontSize = 12.sp, color = Muted, maxLines = 1)
                 Text(tr("ID", "आईडी") + ": ${product.sku}", fontSize = 13.sp, color = Muted, maxLines = 1)
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text("₹${product.price}${if (product.priceUnit() != "PIECE") "/${unitShort(product.priceUnit())}" else ""}", fontSize = 16.sp, fontWeight = FontWeight.Bold, color = Ink, maxLines = 1)

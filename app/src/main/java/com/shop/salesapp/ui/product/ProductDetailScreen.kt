@@ -109,7 +109,7 @@ fun ProductDetailScreen(
     onDelete: () -> Unit,
     onProductQr: () -> Unit,
     onAddVariant: () -> Unit,
-    onEdit: (String, String, String, Int, Int?, Boolean, String, String, (Boolean) -> Unit) -> Unit,
+    onEdit: (String, String, String, String, Int, Int?, Boolean, String, String, (Boolean) -> Unit) -> Unit,
     onBack: () -> Unit
 ) {
     var showEdit by remember(product.sku) { mutableStateOf(false) }
@@ -173,6 +173,7 @@ fun ProductDetailScreen(
             Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
                 Text(product.name, color = Ink, fontSize = 23.sp, fontWeight = FontWeight.Bold)
                 if (product.sizeVariant.isNotBlank()) Text(product.sizeVariant, color = Muted, fontSize = 16.sp)
+                if (product.gender.isNotBlank()) Text(product.gender, color = Muted, fontSize = 15.sp)
                 if (product.category.isNotBlank()) Text(com.shop.salesapp.ui.theme.englishCategory(product.category), color = Muted, fontSize = 16.sp)
             }
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -255,9 +256,9 @@ fun ProductDetailScreen(
             product = product,
             saving = savingEdit,
             onDismiss = { if (!savingEdit) showEdit = false },
-            onSave = { name, sizeVariant, category, price, cost, fractional, unit, priceUnit ->
+            onSave = { name, sizeVariant, category, gender, price, cost, fractional, unit, priceUnit ->
                 savingEdit = true
-                onEdit(name, sizeVariant, category, price, cost, fractional, unit, priceUnit) { success ->
+                onEdit(name, sizeVariant, category, gender, price, cost, fractional, unit, priceUnit) { success ->
                     savingEdit = false
                     if (success) showEdit = false
                 }
@@ -358,11 +359,13 @@ fun EditClothDialog(
     product: Product,
     saving: Boolean,
     onDismiss: () -> Unit,
-    onSave: (String, String, String, Int, Int?, Boolean, String, String) -> Unit
+    onSave: (String, String, String, String, Int, Int?, Boolean, String, String) -> Unit
 ) {
     var name by remember(product.sku) { mutableStateOf(product.name) }
     var sizeVariant by remember(product.sku) { mutableStateOf(product.sizeVariant) }
     var category by remember(product.sku) { mutableStateOf(product.category) }
+    var gender by remember(product.sku) { mutableStateOf(product.gender) }
+    var genderExpanded by remember(product.sku) { mutableStateOf(false) }
     var price by remember(product.sku) { mutableStateOf(product.price.toString()) }
     var cost by remember(product.sku) { mutableStateOf(product.costPrice.toString()) }
     var priceTarget by remember(product.sku) { mutableStateOf<PriceTarget?>(null) }
@@ -375,7 +378,7 @@ fun EditClothDialog(
         "KG" -> listOf("KG")
         else -> emptyList()
     }
-    val valid = name.isNotBlank() && category.isNotBlank() && (price.toIntOrNull() ?: -1) >= 0 && (cost.toIntOrNull() ?: -1) >= 0 && priceUnit in allowedPriceUnits
+    val valid = name.isNotBlank() && gender.isNotBlank() && category.isNotBlank() && (price.toIntOrNull() ?: -1) >= 0 && (cost.toIntOrNull() ?: -1) >= 0 && priceUnit in allowedPriceUnits
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(tr("Edit cloth", "कपड़ा बदलें"), color = Ink, fontWeight = FontWeight.Bold) },
@@ -388,6 +391,18 @@ fun EditClothDialog(
                     placeholder = { Text(tr("e.g. Size L, Maroon, Design 20", "जैसे साइज़ L, मरून, डिज़ाइन 20"), maxLines = 1) },
                     singleLine = true
                 )
+                Box {
+                    OutlinedButton(onClick = { genderExpanded = true }, modifier = Modifier.fillMaxWidth()) {
+                        Text(gender.ifBlank { tr("Choose gender", "लिंग चुनें") }, Modifier.weight(1f))
+                        Text("⌄")
+                    }
+                    DropdownMenu(expanded = genderExpanded, onDismissRequest = { genderExpanded = false }) {
+                        listOf("Men", "Women", "Unisex").forEach { choice ->
+                            val label = when (choice) { "Men" -> tr("Men", "पुरुष"); "Women" -> tr("Women", "महिला"); else -> tr("Unisex", "यूनिसेक्स") }
+                            DropdownMenuItem(text = { Text(label) }, onClick = { gender = choice; genderExpanded = false })
+                        }
+                    }
+                }
                 OutlinedTextField(category, { category = it }, modifier = Modifier.fillMaxWidth(), label = { Text(tr("Category", "श्रेणी")) }, singleLine = true)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedTextField(
@@ -440,7 +455,7 @@ fun EditClothDialog(
             }
         },
         confirmButton = {
-            TextButton(onClick = { onSave(name.trim(), sizeVariant.trim(), category.trim(), price.toIntOrNull() ?: 0, cost.toIntOrNull()?.takeIf { it != product.costPrice }, fractional, unit, priceUnit) }, enabled = valid && !saving) {
+            TextButton(onClick = { onSave(name.trim(), sizeVariant.trim(), category.trim(), gender, price.toIntOrNull() ?: 0, cost.toIntOrNull()?.takeIf { it != product.costPrice }, fractional, unit, priceUnit) }, enabled = valid && !saving) {
                 Text(if (saving) tr("Saving…", "सहेज रहे हैं…") else tr("Save changes", "बदलाव सहेजें"))
             }
         },
