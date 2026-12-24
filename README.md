@@ -1,5 +1,7 @@
 # Sales App
 
+The committed app and architecture changes are summarized in [`CHANGELOG.md`](CHANGELOG.md); the Ropa target architecture and schema decisions are in [`Ropa/Ropa_Company_HLD.md`](Ropa/Ropa_Company_HLD.md).
+
 Native Android app for a small shop sales workflow. The interface is Kotlin + Jetpack Compose, with large touch targets and short steps. Google Apps Script is the planned low-cost backend for Shop data and invoice PDFs.
 
 ## First cut
