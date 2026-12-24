@@ -26,8 +26,8 @@ android {
         minSdk = 26
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         targetSdk = 36
-        versionCode = 19
-        versionName = "1.0.12"
+        versionCode = 20
+        versionName = "1.0.13"
         buildConfigField("String", "SHOP_API_BASE_URL", configLiteral("shop.api.baseUrl"))
         buildConfigField("String", "GOOGLE_SERVER_CLIENT_ID", configLiteral("google.server.clientId"))
     }

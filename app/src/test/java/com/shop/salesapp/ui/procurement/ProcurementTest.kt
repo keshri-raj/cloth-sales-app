@@ -94,22 +94,68 @@ class ProcurementTest {
         assertEquals(220.0, line.copy(pricingUnit = "PIECE").lineTotal, 0.0)
     }
 
-    @Test fun receiveAndMappedSelectionsForSameSkuSurviveModeSwitchAndToggleIndependently() {
+    @Test fun sameSkuHasOneSelectionAndChangingModeReplacesItsMode() {
         val receive = PurchaseLine("SKU-RUBY", "Ruby", "", "Blankets", "PIECE", "PIECE", 1.0, 0.0, 100.0, 150)
         val mapped = receive.copy(mapExistingStock = true)
         val selected = mutableListOf<PurchaseLine>()
 
-        // Selecting a product in each segmented-control mode retains both purchase lines.
         toggleProcurementSelection(selected, receive)
         toggleProcurementSelection(selected, mapped)
-        assertEquals(listOf(receive, mapped), selected)
-
-        // Removing the received line does not clear the mapped opening-stock line.
-        toggleProcurementSelection(selected, receive)
         assertEquals(listOf(mapped), selected)
 
-        // The same SKU can then be selected for receipt again independently.
         toggleProcurementSelection(selected, receive)
-        assertEquals(listOf(mapped, receive), selected)
+        assertEquals(listOf(receive), selected)
+
+        toggleProcurementSelection(selected, receive)
+        assertTrue(selected.isEmpty())
+    }
+
+    @Test fun addingRepeatedPickerBatchDoesNotDuplicateSkuAcrossModes() {
+        val receive = PurchaseLine("SKU-RUBY", "Ruby", "", "Blankets", "PIECE", "PIECE", 1.0, 0.0, 100.0, 150)
+        val mapped = receive.copy(mapExistingStock = true)
+        val draft = mutableListOf<PurchaseLine>()
+
+        addUniqueProcurementLines(draft, listOf(mapped))
+        addUniqueProcurementLines(draft, listOf(mapped)) // Reopen picker and select the same SKU again.
+        assertEquals(listOf(mapped), draft)
+
+        // A later pick in another mode cannot create another row for the same SKU.
+        addUniqueProcurementLines(draft, listOf(receive))
+        addUniqueProcurementLines(draft, listOf(receive))
+        assertEquals(listOf(mapped), draft)
+    }
+
+    @Test fun onePurchaseCanMixReceiveAndMapForDifferentSkus() {
+        val ruby = PurchaseLine("SKU-RUBY", "Ruby", "", "Blankets", "PIECE", "PIECE", 1.0, 0.0, 100.0, 150, mapExistingStock = true)
+        val angora = ruby.copy(sku = "SKU-ANGORA", name = "Angora", mapExistingStock = false)
+        val draft = mutableListOf<PurchaseLine>()
+
+        addUniqueProcurementLines(draft, listOf(ruby, angora))
+
+        assertEquals(listOf(ruby, angora), draft)
+        assertTrue(draft.single { it.sku == "SKU-RUBY" }.mapExistingStock)
+        assertFalse(draft.single { it.sku == "SKU-ANGORA" }.mapExistingStock)
+    }
+
+    @Test fun purchaseDraftContainsOnlyOneRowPerRepeatedSku() {
+        val ruby = PurchaseLine("SKU-RUBY", "Ruby", "", "Blankets", "PIECE", "PIECE", 1.0, 0.0, 100.0, 150)
+        val angora = ruby.copy(sku = "SKU-ANGORA", name = "Angora")
+        val draft = mutableListOf<PurchaseLine>()
+
+        addUniqueProcurementLines(draft, listOf(ruby, angora))
+        addUniqueProcurementLines(draft, listOf(ruby, angora, ruby))
+
+        assertEquals(listOf("SKU-RUBY", "SKU-ANGORA"), draft.map { it.sku })
+        assertEquals(draft.size, draft.map { it.sku }.distinct().size)
+    }
+
+    @Test fun restoredPurchaseDraftRemovesAlreadyPersistedDuplicateSkuRows() {
+        val ruby = PurchaseLine("SKU-RUBY", "Ruby", "", "Blankets", "PIECE", "PIECE", 1.0, 0.0, 100.0, 150)
+        val angora = ruby.copy(sku = "SKU-ANGORA", name = "Angora")
+
+        val restored = uniqueProcurementLines(listOf(ruby, angora, ruby.copy(quantity = 3.0)))
+
+        assertEquals(listOf(ruby, angora), restored)
+        assertEquals(restored.size, restored.map { it.sku }.distinct().size)
     }
 }

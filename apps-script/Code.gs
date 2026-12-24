@@ -120,6 +120,10 @@ function dispatchApi_(request) {
         requireAdmin_(user);
         result = withWriteLock_(function() { return createProcurement_(config, payload, user.email); });
         break;
+      case 'deleteProcurement':
+        requireAdmin_(user);
+        result = withWriteLock_(function() { return deleteProcurement_(config, payload); });
+        break;
       case 'inventoryBatches':
         requireAdmin_(user);
         result = listInventoryBatches_(config, String(payload.sku || '').trim());
@@ -1000,6 +1004,43 @@ function procurementOverview_(config) {
         supplierInvoiceDate: String(row['Supplier Invoice Date'] || ''), hasInvoicePhoto: !!String(row['Supplier Invoice Image ID'] || '').trim() };
     }).reverse()
   };
+}
+
+function deleteProcurement_(config, payload) {
+  ensureProcurementSchema_(config);
+  const number = String(payload.number || '').trim();
+  if (!number) throw apiError_('Choose a purchase to delete.', 400);
+  const tables = getTables_(config, ['Purchase Orders', 'Purchase Items', 'Supplier Payments', 'Finance Entries']);
+  const orders = tables['Purchase Orders'];
+  const purchase = orders.rows.find(function(row) { return String(row['PO #']) === number; });
+  if (!purchase) throw apiError_('Purchase not found.', 404);
+  const lines = tables['Purchase Items'].rows.filter(function(row) { return String(row['PO #']) === number; });
+  if (!lines.length || !lines.every(function(row) { return String(row['Mapped Existing Stock'] || '') === 'MAPPED'; })) {
+    throw apiError_('Only purchases mapped to existing opening stock can be deleted. Received stock must be returned or reconciled first.', 409);
+  }
+  if (String(purchase['Supplier Invoice Image ID'] || '').trim()) {
+    throw apiError_('Remove the attached supplier invoice before deleting this purchase.', 409);
+  }
+
+  const rowsByTable = [
+    { table: tables['Purchase Items'], rows: lines },
+    { table: orders, rows: [purchase] },
+    { table: tables['Supplier Payments'], rows: tables['Supplier Payments'].rows.filter(function(row) { return String(row['PO #']) === number; }) },
+    { table: tables['Finance Entries'], rows: tables['Finance Entries'].rows.filter(function(row) {
+      return String(row.Reference || '') === number && String(row.Category || '') === 'Procurement' && String(row.Type || '') === 'EXPENSE';
+    }) }
+  ];
+  const requests = [];
+  rowsByTable.forEach(function(group) {
+    group.rows.slice().sort(function(a, b) { return b._rowNumber - a._rowNumber; }).forEach(function(row) {
+      requests.push({ deleteDimension: { range: { sheetId: group.table.sheetId, dimension: 'ROWS',
+        startIndex: row._rowNumber - 1, endIndex: row._rowNumber } } });
+    });
+  });
+  if (!requests.length) throw apiError_('No purchase records were found to delete.', 404);
+  Sheets.Spreadsheets.batchUpdate({ requests: requests }, config.spreadsheetId);
+  SpreadsheetApp.flush();
+  return { deleted: true, number: number };
 }
 
 function procurementInvoicePhoto_(config, number) {

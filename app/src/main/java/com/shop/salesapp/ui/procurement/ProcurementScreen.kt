@@ -80,7 +80,29 @@ private fun validQuantity(value: Double?, unit: String): Boolean = value != null
     kotlin.math.abs(value * 1000 - kotlin.math.round(value * 1000)) < 0.000001 && (unit != "PIECE" || value % 1 == 0.0)
 
 internal fun toggleProcurementSelection(selectedLines: MutableList<PurchaseLine>, candidate: PurchaseLine) {
-    if (candidate in selectedLines) selectedLines.remove(candidate) else selectedLines.add(candidate)
+    val candidateSku = candidate.sku.ifBlank { candidate.sourceSku }
+    val existingIndex = selectedLines.indexOfFirst { (it.sku.ifBlank { it.sourceSku }) == candidateSku }
+    if (existingIndex < 0) {
+        selectedLines.add(candidate)
+    } else if (selectedLines[existingIndex].mapExistingStock == candidate.mapExistingStock) {
+        selectedLines.removeAt(existingIndex)
+    } else {
+        selectedLines[existingIndex] = candidate
+    }
+}
+
+internal fun uniqueProcurementLines(lines: List<PurchaseLine>): List<PurchaseLine> {
+    val seen = mutableSetOf<String>()
+    return lines.filter { line ->
+        val sku = line.sku.ifBlank { line.sourceSku }
+        sku.isBlank() || seen.add(sku)
+    }
+}
+
+internal fun addUniqueProcurementLines(existingLines: MutableList<PurchaseLine>, selectedLines: List<PurchaseLine>) {
+    val combinedLines = existingLines.toList() + selectedLines
+    existingLines.clear()
+    existingLines.addAll(uniqueProcurementLines(combinedLines))
 }
 
 internal data class LandedPurchaseLine(val transportation: BigDecimal, val unitCost: BigDecimal, val sellingPrice: Long)
@@ -122,6 +144,7 @@ internal fun ProcurementScreen(
     createLocalSupplier: suspend (String, String) -> Supplier,
     loadOverview: suspend () -> ProcurementOverview,
     savePurchase: suspend (PurchaseRequest) -> PurchaseResult,
+    deletePurchase: suspend (String) -> Unit,
     onScan: ((String) -> Unit) -> Unit,
     onBack: () -> Unit,
     onSaved: () -> Unit
@@ -139,6 +162,10 @@ internal fun ProcurementScreen(
     var newSupplier by remember { mutableStateOf(false) }
     var savingSupplier by remember { mutableStateOf(false) }
     var showHistory by remember { mutableStateOf(false) }
+    var deleteTarget by remember { mutableStateOf<PurchaseSummary?>(null) }
+    var deletingPurchase by remember { mutableStateOf(false) }
+    var deletePurchaseError by remember { mutableStateOf<String?>(null) }
+    val genericDeleteError = tr("Could not delete purchase history.", "खरीद इतिहास नहीं हट सका।")
     var confirmDiscard by remember { mutableStateOf(false) }
     var picker by remember { mutableStateOf(restoredDraft?.picker ?: false) }
     var mapExistingStock by remember { mutableStateOf(restoredDraft?.mapExistingStock ?: false) }
@@ -150,7 +177,7 @@ internal fun ProcurementScreen(
     var measureEditIndex by remember { mutableIntStateOf(-1) }
     var variantProduct by remember { mutableStateOf<Product?>(null) }
     val pendingLines = remember { mutableStateListOf<PurchaseLine>().apply { addAll(restoredDraft?.pendingLines.orEmpty()) } }
-    val lines = remember { mutableStateListOf<PurchaseLine>().apply { addAll(restoredDraft?.lines.orEmpty()) } }
+    val lines = remember { mutableStateListOf<PurchaseLine>().apply { addAll(uniqueProcurementLines(restoredDraft?.lines.orEmpty())) } }
     var invoiceDate by remember { mutableStateOf(restoredDraft?.supplierInvoiceDate?.let { runCatching { LocalDate.parse(it) }.getOrNull() } ?: LocalDate.now(ZoneId.of("Asia/Kolkata"))) }
     var invoiceImageBase64 by remember { mutableStateOf(restoredDraft?.invoiceImageBase64.orEmpty()) }
     var invoicePhoto by remember { mutableStateOf<Bitmap?>(null) }
@@ -275,7 +302,7 @@ internal fun ProcurementScreen(
                 picker = false
                 return
             }
-            lines.addAll(pendingLines)
+            addUniqueProcurementLines(lines, pendingLines)
             pendingLines.clear()
             picker = false
         }
@@ -675,6 +702,14 @@ internal fun ProcurementScreen(
                         }
                         AmountRow(tr("Total", "कुल"), money(purchase.total))
                         AmountRow(tr("Due", "बाकी"), money(purchase.due))
+                        TextButton(
+                            onClick = { deleteTarget = purchase; deletePurchaseError = null },
+                            enabled = !deletingPurchase
+                        ) {
+                            Icon(Icons.Rounded.DeleteOutline, contentDescription = null, tint = MaterialTheme.colorScheme.error)
+                            Spacer(Modifier.width(4.dp))
+                            Text(tr("Delete purchase history", "खरीद इतिहास हटाएँ"), color = MaterialTheme.colorScheme.error)
+                        }
                         HorizontalDivider()
                     }
                 }
@@ -685,6 +720,45 @@ internal fun ProcurementScreen(
     }
     viewedInvoice?.let { number ->
         SupplierInvoicePhotoDialog(number, loadInvoicePhoto, onDismiss = { viewedInvoice = null })
+    }
+    deleteTarget?.let { purchase ->
+        AlertDialog(
+            onDismissRequest = { if (!deletingPurchase) deleteTarget = null },
+            title = { Text(tr("Delete purchase history?", "खरीद इतिहास हटाएँ?")) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("${purchase.number} · ${purchase.supplier}\n${money(purchase.total)}")
+                    Text(tr(
+                        "This removes the purchase, its payment records, and its procurement finance entry. It is allowed only when every line maps existing stock and no supplier invoice is attached; inventory and current product prices stay unchanged.",
+                        "इससे खरीद, भुगतान रिकॉर्ड और खरीद की वित्तीय एंट्री हटेगी। यह तभी होगा जब सभी लाइन मौजूदा स्टॉक से mapped हों और बिल की तस्वीर न जुड़ी हो; स्टॉक और मौजूदा कीमतें नहीं बदलेंगी।"
+                    ))
+                    deletePurchaseError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = !deletingPurchase,
+                    onClick = {
+                        deletingPurchase = true
+                        deletePurchaseError = null
+                        scope.launch {
+                            try {
+                                deletePurchase(purchase.number)
+                                deleteTarget = null
+                                refresh++
+                            } catch (cancel: CancellationException) {
+                                throw cancel
+                            } catch (failure: Exception) {
+                                deletePurchaseError = failure.message ?: genericDeleteError
+                            } finally {
+                                deletingPurchase = false
+                            }
+                        }
+                    }
+                ) { Text(if (deletingPurchase) tr("Deleting…", "हटा रहे हैं…") else tr("Delete", "हटाएँ"), color = MaterialTheme.colorScheme.error) }
+            },
+            dismissButton = { TextButton(onClick = { if (!deletingPurchase) deleteTarget = null }) { Text(tr("Cancel", "रद्द करें")) } }
+        )
     }
     saved?.let { result ->
         AlertDialog(onDismissRequest = onSaved, title = { Text(tr("Purchase saved", "खरीद सहेजी गई")) },

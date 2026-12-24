@@ -251,6 +251,35 @@ test('procurement posts expense and actual cash flows atomically with outstandin
   assert.equal(expense.Reference, result.number);
 });
 
+test('procurement expense reduces recorded balance by paid amount and preserves the due', () => {
+  const f = fixture();
+  f.tables['Finance Entries'].rows.push({
+    'Entry ID': 'opening-deposit', Type: 'DEPOSIT', Category: 'Capital investment',
+    Amount: 5000, 'Paid Amount': 5000, 'Due Amount': 0, 'Cash Amount': 5000,
+    'Bank Amount': 0, 'Unallocated Amount': 0, Method: 'Cash'
+  });
+
+  const result = f.ctx.createProcurement_({}, f.payload, 'admin');
+  const writes = f.transaction().rows;
+  const expense = writes.find(row => row.title === 'Finance Entries').record;
+  const payment = writes.find(row => row.title === 'Supplier Payments').record;
+  expense._rowNumber = 3;
+  f.tables['Finance Entries'].rows.push(expense);
+  f.tables['Supplier Payments'].rows.push(payment);
+
+  const overview = f.ctx.financeOverview_({});
+  assert.equal(expense.Category, 'Procurement');
+  assert.equal(expense.Amount, result.total);
+  assert.equal(expense['Paid Amount'], 1000);
+  assert.equal(expense['Due Amount'], result.due);
+  assert.equal(payment['PO #'], result.number);
+  assert.equal(payment.Amount, 1000);
+  assert.equal(overview.totals.expenses, result.total);
+  assert.equal(overview.totals.paidExpenses, 1000);
+  assert.equal(overview.totals.due, result.due);
+  assert.equal(overview.totals.balance, 4000);
+});
+
 test('deposits and expenses balance by account and retry does not duplicate', () => {
   const f = fixture();
   const table = f.tables['Finance Entries'];

@@ -366,6 +366,10 @@ class ShopApiClient(baseUrl: String) {
         )
     }
 
+    fun deleteProcurement(idToken: String, purchaseNumber: String) {
+        request("deleteProcurement", idToken, JSONObject().put("number", purchaseNumber))
+    }
+
     fun procurementInvoicePhoto(idToken: String, purchaseNumber: String): ByteArray? {
         val data = request("procurementInvoicePhoto", idToken, JSONObject().put("number", purchaseNumber)).optString("data")
         return data.takeIf { it.isNotBlank() }?.let { Base64.decode(it, Base64.DEFAULT) }

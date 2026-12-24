@@ -2075,6 +2075,10 @@ internal fun SalesApp(operationScope: CoroutineScope) {
                         val supplier = syncSupplier(token, purchase.supplier)
                         withContext(Dispatchers.IO) { api.createProcurement(token, purchase.copy(supplier = supplier)) }.also { procurementCache = null }
                     },
+                    deletePurchase = { number ->
+                        val token = idToken ?: error("Sign in before deleting purchase history.")
+                        withContext(Dispatchers.IO) { api.deleteProcurement(token, number) }.also { procurementCache = null }
+                    },
                     onScan = { callback -> scanQr(callback) },
                     onBack = { navigateBack() },
                     onSaved = {
