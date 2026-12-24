@@ -1,6 +1,7 @@
 package com.shop.salesapp.ui.procurement
 
 import com.shop.salesapp.data.remote.Product
+import com.shop.salesapp.ui.product.compareCatalogProducts
 import java.text.Normalizer
 import java.util.Locale
 
@@ -22,7 +23,7 @@ private fun distance(first: String, second: String): Int {
 
 internal fun similarCatalogProducts(query: String, products: List<Product>): List<Product> {
     val normalized = normalize(query)
-    if (normalized.isBlank()) return products.sortedWith(compareBy<Product> { it.name.lowercase(Locale.ROOT) }.thenBy { it.sizeVariant }.thenBy { it.sku })
+    if (normalized.isBlank()) return products.sortedWith(::compareCatalogProducts)
     val terms = normalized.split(' ')
     return products.mapNotNull { product ->
         val name = normalize(product.name)
@@ -49,6 +50,9 @@ internal fun similarCatalogProducts(query: String, products: List<Product>): Lis
             }
         }
         if (score == 0) null else product to score
-    }.sortedWith(compareByDescending<Pair<Product, Int>> { it.second }.thenBy { it.first.name }.thenBy { it.first.sizeVariant })
+    }.sortedWith { first, second ->
+        val relevance = second.second.compareTo(first.second)
+        if (relevance != 0) relevance else compareCatalogProducts(first.first, second.first)
+    }
         .map { it.first }
 }

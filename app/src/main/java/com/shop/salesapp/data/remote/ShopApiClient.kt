@@ -361,7 +361,7 @@ class ShopApiClient(baseUrl: String) {
             } },
             (0 until purchases.length()).mapNotNull { i -> purchases.optJSONObject(i)?.let {
                 PurchaseSummary(it.optString("number"), it.optString("date"), it.optString("supplier"),
-                    it.optDouble("total", 0.0), it.optDouble("paid", 0.0), it.optDouble("due", 0.0), it.optInt("items"), it.optString("supplierInvoiceDate"), it.optBoolean("hasInvoicePhoto"))
+                    it.optDouble("total", 0.0), it.optDouble("paid", 0.0), it.optDouble("due", 0.0), it.optInt("items"), it.optString("supplierInvoiceDate"), it.optBoolean("hasInvoicePhoto"), it.optDouble("supplierDiscount", 0.0))
             } }
         )
     }
@@ -391,6 +391,7 @@ class ShopApiClient(baseUrl: String) {
             .put("supplier", JSONObject().put("id", purchase.supplier.id).put("name", purchase.supplier.name).put("phone", purchase.supplier.phone))
             .put("items", items).put("invoiceReference", purchase.invoiceReference)
             .put("paid", purchase.paid).put("method", purchase.method).put("transportationCost", purchase.transportationCost).put("transportationPaidSeparately", purchase.transportationPaidSeparately)
+            .put("supplierDiscount", purchase.supplierDiscount)
             .put("supplierInvoiceDate", purchase.supplierInvoiceDate).put("invoiceImageBase64", purchase.invoiceImageBase64)
             .put("transportationPaymentMethod", purchase.transportationPaymentMethod))
         return PurchaseResult(result.getString("number"), result.getDouble("total"), result.getDouble("due"))

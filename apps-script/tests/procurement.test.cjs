@@ -9,11 +9,12 @@ function fixture() {
   vm.runInContext(fs.readFileSync(path.join(__dirname, '..', 'Code.gs'), 'utf8'), ctx);
   const tables = {};
   ['Suppliers','Purchase Orders','Purchase Items','Supplier Payments','Inventory','Inventory Batches','Price History','Sales Items','Finance Entries','Sales Returns','Payments'].forEach(title => tables[title] = { title, rows: [] });
-  tables.Inventory.rows.push({ _rowNumber: 2, SKU: 'A', 'Product Name': 'Ruby', 'Size / Variant': '', Category: 'Blankets',
+  tables.Inventory.rows.push({ _rowNumber: 2, SKU: 'A', 'Product Name': 'Ruby', 'Size / Variant': '', Gender: 'Unisex', Category: 'Blankets',
     'Current Stock': 10, 'Opening Stock': 10, 'Unit Cost': 100, 'Selling Price': 150, Unit: 'PIECE', 'Pricing Unit': 'PIECE' });
   tables['Inventory Batches'].rows.push({ _rowNumber: 2, 'Batch ID': 'old', SKU: 'A', Date: '2026-12-18', Quantity: 10,
     'Remaining Quantity': 10, Unit: 'PIECE', 'Pricing Unit': 'PIECE', 'Unit Cost': 100, Reference: 'Opening stock' });
   ctx.ensureProcurementSchema_ = () => {};
+  ctx.ensureColumn_ = () => {};
   ctx.readPaymentsTable_ = () => tables.Payments;
   ctx.getTables_ = () => tables;
   ctx.getTable_ = (_, title) => tables[title];
@@ -24,7 +25,7 @@ function fixture() {
     requestId: 'request-1', supplier: { name: 'Supplier' }, paid: 1000, method: 'Cash', invoiceReference: 'ST-102',
     items: [
       { sku: 'A', unit: 'PIECE', pricingUnit: 'PIECE', quantity: 10, unitCost: 110 },
-      { sku: '', name: 'Wool Touch', sizeVariant: '32', category: 'Thermals', unit: 'PIECE', pricingUnit: 'PIECE',
+      { sku: '', name: 'Wool Touch', sizeVariant: '32', category: 'Thermals', gender: 'Unisex', unit: 'PIECE', pricingUnit: 'PIECE',
         quantity: 5, unitCost: 200, sellingPrice: 260 }
     ]
   };

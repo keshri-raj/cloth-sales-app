@@ -7,6 +7,7 @@ import androidx.compose.foundation.Image
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -40,6 +41,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.shop.salesapp.data.local.ProcurementDraft
+import com.shop.salesapp.data.local.ProcurementDraftCache
 import com.shop.salesapp.data.remote.*
 import com.shop.salesapp.ui.common.ScreenHeader
 import com.shop.salesapp.ui.bill.CartQuantityControl
@@ -75,6 +78,10 @@ private fun money(value: Double): String = "₹${BigDecimal.valueOf(value).setSc
 private fun priceNumber(value: String): Double? = value.toDoubleOrNull()?.takeIf { it.isFinite() && it >= 0 }
 private fun validQuantity(value: Double?, unit: String): Boolean = value != null && value > 0 && value <= 100000 &&
     kotlin.math.abs(value * 1000 - kotlin.math.round(value * 1000)) < 0.000001 && (unit != "PIECE" || value % 1 == 0.0)
+
+internal fun toggleProcurementSelection(selectedLines: MutableList<PurchaseLine>, candidate: PurchaseLine) {
+    if (candidate in selectedLines) selectedLines.remove(candidate) else selectedLines.add(candidate)
+}
 
 internal data class LandedPurchaseLine(val transportation: BigDecimal, val unitCost: BigDecimal, val sellingPrice: Long)
 
@@ -120,48 +127,54 @@ internal fun ProcurementScreen(
     onSaved: () -> Unit
 ) {
     val scope = rememberCoroutineScope()
+    val context = LocalContext.current
+    val restoredDraft = remember(context) { ProcurementDraftCache.load(context) }
     var overview by remember { mutableStateOf(initialOverview ?: ProcurementOverview(emptyList(), emptyList())) }
     var loading by remember { mutableStateOf(true) }
     var error by remember { mutableStateOf<String?>(null) }
     var refresh by remember { mutableIntStateOf(0) }
-    var step by remember { mutableStateOf(PurchaseStep.SUPPLIER) }
-    var supplier by remember { mutableStateOf<Supplier?>(null) }
-    var supplierQuery by remember { mutableStateOf("") }
+    var step by remember { mutableStateOf(restoredDraft?.step?.let { runCatching { PurchaseStep.valueOf(it) }.getOrNull() } ?: PurchaseStep.SUPPLIER) }
+    var supplier by remember { mutableStateOf(restoredDraft?.supplier) }
+    var supplierQuery by remember { mutableStateOf(restoredDraft?.supplierQuery.orEmpty()) }
     var newSupplier by remember { mutableStateOf(false) }
     var savingSupplier by remember { mutableStateOf(false) }
     var showHistory by remember { mutableStateOf(false) }
     var confirmDiscard by remember { mutableStateOf(false) }
-    var picker by remember { mutableStateOf(false) }
-    var mapExistingStock by remember { mutableStateOf(false) }
+    var picker by remember { mutableStateOf(restoredDraft?.picker ?: false) }
+    var mapExistingStock by remember { mutableStateOf(restoredDraft?.mapExistingStock ?: false) }
     var newProductForm by remember { mutableStateOf(false) }
-    var itemQuery by remember { mutableStateOf("") }
+    var itemQuery by remember { mutableStateOf(restoredDraft?.itemQuery.orEmpty()) }
     var editLine by remember { mutableStateOf<PurchaseLine?>(null) }
     var editIndex by remember { mutableIntStateOf(-1) }
     var priceEdit by remember { mutableStateOf<Pair<Int, PriceTarget>?>(null) }
     var measureEditIndex by remember { mutableIntStateOf(-1) }
     var variantProduct by remember { mutableStateOf<Product?>(null) }
-    val pendingLines = remember { mutableStateListOf<PurchaseLine>() }
-    val lines = remember { mutableStateListOf<PurchaseLine>() }
-    var invoiceDate by remember { mutableStateOf(LocalDate.now(ZoneId.of("Asia/Kolkata"))) }
-    var invoiceImageBase64 by remember { mutableStateOf("") }
+    val pendingLines = remember { mutableStateListOf<PurchaseLine>().apply { addAll(restoredDraft?.pendingLines.orEmpty()) } }
+    val lines = remember { mutableStateListOf<PurchaseLine>().apply { addAll(restoredDraft?.lines.orEmpty()) } }
+    var invoiceDate by remember { mutableStateOf(restoredDraft?.supplierInvoiceDate?.let { runCatching { LocalDate.parse(it) }.getOrNull() } ?: LocalDate.now(ZoneId.of("Asia/Kolkata"))) }
+    var invoiceImageBase64 by remember { mutableStateOf(restoredDraft?.invoiceImageBase64.orEmpty()) }
     var invoicePhoto by remember { mutableStateOf<Bitmap?>(null) }
     var viewedInvoice by remember { mutableStateOf<String?>(null) }
-    val context = LocalContext.current
-    var transportationText by remember { mutableStateOf("") }
-    var transportationPaidSeparately by remember { mutableStateOf(false) }
-    var transportationPaymentMethod by remember { mutableStateOf("") }
-    var paid by remember { mutableStateOf("") }
-    var method by remember { mutableStateOf("") }
+    var transportationText by remember { mutableStateOf(restoredDraft?.transportationText.orEmpty()) }
+    var transportationPaidSeparately by remember { mutableStateOf(restoredDraft?.transportationPaidSeparately ?: false) }
+    var transportationPaymentMethod by remember { mutableStateOf(restoredDraft?.transportationPaymentMethod.orEmpty()) }
+    var supplierDiscountText by remember { mutableStateOf(restoredDraft?.supplierDiscountText.orEmpty()) }
+    var paid by remember { mutableStateOf(restoredDraft?.paid.orEmpty()) }
+    var method by remember { mutableStateOf(restoredDraft?.method.orEmpty()) }
     var saving by remember { mutableStateOf(false) }
     var saved by remember { mutableStateOf<PurchaseResult?>(null) }
-    val requestId = remember { UUID.randomUUID().toString() }
+    val requestId = remember { restoredDraft?.requestId ?: UUID.randomUUID().toString() }
     val merchandiseTotal = lines.sumOf { BigDecimal.valueOf(it.lineTotal) }
     val transportation = if (transportationText.isBlank()) BigDecimal.ZERO else transportationText.toBigDecimalOrNull()
         ?.takeIf { it.signum() >= 0 && it <= BigDecimal("100000000") && it.stripTrailingZeros().scale() <= 2 }
     val landedLines = allocatePurchaseTransportation(lines, transportation ?: BigDecimal.ZERO)
-    val total = (merchandiseTotal + (transportation ?: BigDecimal.ZERO)).toDouble()
+    val supplierDiscount = if (supplierDiscountText.isBlank()) BigDecimal.ZERO else supplierDiscountText.toBigDecimalOrNull()
+        ?.takeIf { it.signum() >= 0 && it <= BigDecimal("100000000") && it.stripTrailingZeros().scale() <= 2 }
+    val discountValid = supplierDiscount != null && supplierDiscount <= merchandiseTotal
+    val discountAmount = supplierDiscount ?: BigDecimal.ZERO
+    val total = (merchandiseTotal + (transportation ?: BigDecimal.ZERO) - discountAmount).toDouble()
     val landedPricesValid = landedLines.all { it.unitCost <= BigDecimal("100000000") && it.sellingPrice <= Int.MAX_VALUE }
-    val supplierTotal = if (transportationPaidSeparately) merchandiseTotal.toDouble() else total
+    val supplierTotal = if (transportationPaidSeparately) (merchandiseTotal - discountAmount).toDouble() else total
     val amount = if (paid.isBlank()) 0.0 else priceNumber(paid)
     LaunchedEffect(refresh) {
         loading = true
@@ -170,6 +183,39 @@ internal fun ProcurementScreen(
         catch (cancel: CancellationException) { throw cancel }
         catch (failure: Exception) { error = failure.message ?: "Could not load procurement." }
         finally { loading = false }
+    }
+    LaunchedEffect(
+        requestId, supplier, step, picker, mapExistingStock, itemQuery,
+        pendingLines.toList(), lines.toList(), supplierQuery, transportationText,
+        transportationPaidSeparately, transportationPaymentMethod, supplierDiscountText,
+        paid, method, invoiceDate, invoiceImageBase64, saved?.number
+    ) {
+        if (saved != null) {
+            ProcurementDraftCache.clear(context)
+        } else {
+            ProcurementDraftCache.save(
+                context,
+                ProcurementDraft(
+                    requestId = requestId,
+                    supplier = supplier,
+                    step = step.name,
+                    picker = picker,
+                    mapExistingStock = mapExistingStock,
+                    itemQuery = itemQuery,
+                    pendingLines = pendingLines.toList(),
+                    lines = lines.toList(),
+                    supplierQuery = supplierQuery,
+                    transportationText = transportationText,
+                    transportationPaidSeparately = transportationPaidSeparately,
+                    transportationPaymentMethod = transportationPaymentMethod,
+                    supplierDiscountText = supplierDiscountText,
+                    paid = paid,
+                    method = method,
+                    supplierInvoiceDate = invoiceDate.toString(),
+                    invoiceImageBase64 = invoiceImageBase64
+                )
+            )
+        }
     }
     fun goBack() {
         when (step) {
@@ -222,7 +268,7 @@ internal fun ProcurementScreen(
         }
         fun toggleLine(product: Product, variant: Boolean) {
             val line = createLine(product, variant)
-            if (line in pendingLines) pendingLines.remove(line) else pendingLines.add(line)
+            toggleProcurementSelection(pendingLines, line)
         }
         fun startSelected() {
             if (pendingLines.isEmpty()) {
@@ -238,34 +284,56 @@ internal fun ProcurementScreen(
             picker = false
         }
         BackHandler { closePicker() }
-        Column(Modifier.fillMaxSize().padding(padding).padding(horizontal = 16.dp)) {
+        val receivedSelectionCount = pendingLines.count { !it.mapExistingStock }
+        val mappedSelectionCount = pendingLines.count { it.mapExistingStock }
+        Column(Modifier.fillMaxSize().padding(padding).padding(horizontal = 12.dp)) {
             Spacer(Modifier.height(10.dp))
-            ScreenHeader(tr("Catalogue", "कैटलॉग"), onBack = { closePicker() })
-            OutlinedTextField(itemQuery, { itemQuery = it }, Modifier.fillMaxWidth(), label = { Text(tr("Name, variant or SKU", "नाम, वेरिएंट या SKU")) },
-                trailingIcon = { IconButton(onClick = { onScan { itemQuery = it } }) { Icon(Icons.Rounded.QrCode2, tr("Scan SKU", "SKU स्कैन करें")) } }, singleLine = true)
-            Row(Modifier.fillMaxWidth().padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                FilterChip(
-                    selected = !mapExistingStock,
-                    onClick = { if (mapExistingStock) { pendingLines.clear(); mapExistingStock = false } },
-                    label = { Text(tr("Receive stock", "स्टॉक लें")) },
-                    modifier = Modifier.weight(1f)
-                )
-                FilterChip(
-                    selected = mapExistingStock,
-                    onClick = { if (!mapExistingStock) { pendingLines.clear(); mapExistingStock = true } },
-                    label = { Text(tr("Map opening stock", "मौजूदा स्टॉक दर्ज करें")) },
-                    modifier = Modifier.weight(1f)
-                )
-            }
-            Text(
-                if (mapExistingStock) tr("Links stock already entered for these products to this supplier purchase. Shop stock will not increase.", "पहले से दर्ज स्टॉक को इस खरीद से जोड़ता है। दुकान का स्टॉक नहीं बढ़ेगा।")
-                else tr("Adds the selected quantities to current stock.", "चुनी गई मात्रा मौजूदा स्टॉक में जोड़ेगा।"),
-                color = Muted, fontSize = 12.sp, modifier = Modifier.padding(top = 3.dp, bottom = 2.dp)
+            ScreenHeader(
+                tr("Catalogue", "कैटलॉग"),
+                onBack = { closePicker() },
+                trailingAction = {
+                    Button(
+                        onClick = { variantProduct = null; newProductForm = true },
+                        enabled = !mapExistingStock,
+                        modifier = Modifier.height(36.dp),
+                        shape = CircleShape,
+                        contentPadding = PaddingValues(horizontal = 10.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF087236))
+                    ) {
+                        Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(3.dp))
+                        Text(tr("New product", "नया सामान"), fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                    }
+                }
             )
+            OutlinedTextField(
+                itemQuery,
+                { itemQuery = it },
+                Modifier.fillMaxWidth().height(48.dp),
+                placeholder = { Text(tr("Name, variant or SKU", "नाम, वेरिएंट या SKU"), fontSize = 14.sp) },
+                trailingIcon = { IconButton(onClick = { onScan { itemQuery = it } }) { Icon(Icons.Rounded.QrCode2, tr("Scan SKU", "SKU स्कैन करें")) } },
+                singleLine = true
+            )
+            Row(
+                Modifier.fillMaxWidth().padding(top = 8.dp).height(36.dp)
+                    .background(Color(0xFFE7E8EA), RoundedCornerShape(12.dp)).padding(2.dp),
+                horizontalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                Surface(
+                    Modifier.weight(1f).fillMaxHeight().clickable { mapExistingStock = false },
+                    shape = RoundedCornerShape(10.dp),
+                    color = if (!mapExistingStock) Color(0xFF087236) else Color.Transparent
+                ) { Box(contentAlignment = Alignment.Center) { Text(tr("Receive stock", "स्टॉक लें"), color = if (!mapExistingStock) Color.White else Ink, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1) } }
+                Surface(
+                    Modifier.weight(1f).fillMaxHeight().clickable { mapExistingStock = true },
+                    shape = RoundedCornerShape(10.dp),
+                    color = if (mapExistingStock) Color(0xFF087236) else Color.Transparent
+                ) { Box(contentAlignment = Alignment.Center) { Text(tr("Map opening stock", "मौजूदा स्टॉक दर्ज करें"), color = if (mapExistingStock) Color.White else Ink, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1) } }
+            }
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(vertical = 10.dp),
+                    .padding(vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
@@ -275,20 +343,15 @@ internal fun ProcurementScreen(
                     fontSize = 14.sp,
                     fontWeight = FontWeight.Medium
                 )
-                Button(
-                    onClick = { variantProduct = null; newProductForm = true },
-                    enabled = !mapExistingStock,
-                    modifier = Modifier.height(38.dp),
-                    shape = CircleShape,
-                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF217A45))
-                ) {
-                    Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text(tr("New product", "नया सामान"), fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
-                }
+                Text(
+                    "${pendingLines.size} ${tr("selected", "चुने")} · $receivedSelectionCount ${tr("receive", "रिसीव")} · $mappedSelectionCount ${tr("mapped", "मैप")}",
+                    color = Muted,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 1
+                )
             }
-            LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(bottom = 16.dp)) {
+            LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(bottom = 8.dp), verticalArrangement = Arrangement.spacedBy(0.dp)) {
                 items(matches, key = { it.sku }) { product ->
                     CatalogProductRow(
                         product = product,
@@ -305,20 +368,20 @@ internal fun ProcurementScreen(
                         onRequestRestock = {},
                         actionLabel = tr("Stock", "स्टॉक"),
                         showStockAndQr = false,
-                        onAddVariant = {
-                            if (!mapExistingStock) {
-                                variantProduct = product
-                                newProductForm = true
-                            }
-                        },
-                        stockSelected = createLine(product, false) in pendingLines,
+                        onAddVariant = if (mapExistingStock) null else ({
+                            variantProduct = product
+                            newProductForm = true
+                        }),
+                        stockSelected = pendingLines.any { it.sku == product.sku && !it.mapExistingStock && it.sourceSku.isBlank() },
+                        mappedSelected = pendingLines.any { it.sku == product.sku && it.mapExistingStock },
+                        activeMapMode = mapExistingStock,
                         variantSelected = false,
                         showLeftCheckbox = true
                     )
                 }
             }
-            Button(onClick = { startSelected() }, modifier = Modifier.fillMaxWidth().padding(bottom = 10.dp),
-                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF217A45))) {
+            Button(onClick = { startSelected() }, modifier = Modifier.fillMaxWidth().height(44.dp).padding(bottom = 4.dp),
+                shape = RoundedCornerShape(14.dp), colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF087236)), contentPadding = PaddingValues(0.dp)) {
                 Text(if (pendingLines.isEmpty()) tr("Done", "हो गया") else "${tr("Add selected", "चुने हुए जोड़ें")} (${pendingLines.size})")
             }
         }
@@ -452,10 +515,29 @@ internal fun ProcurementScreen(
                     Surface(Modifier.fillMaxWidth(), color = SoftBlue, shape = RoundedCornerShape(14.dp)) {
                         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             Text("${lines.size} ${tr("items", "सामान")}", fontWeight = FontWeight.Bold, color = Ink)
-                            if ((transportation?.signum() ?: 0) > 0) {
+                            if ((transportation?.signum() ?: 0) > 0 || discountAmount.signum() > 0) {
                                 AmountRow(tr("Items", "सामान"), money(merchandiseTotal.toDouble()))
-                                AmountRow(tr("Transportation", "परिवहन"), money(transportation!!.toDouble()))
+                                if ((transportation?.signum() ?: 0) > 0) {
+                                    AmountRow(tr("Transportation", "परिवहन"), money(transportation!!.toDouble()))
+                                }
                             }
+                            OutlinedTextField(
+                                value = supplierDiscountText,
+                                onValueChange = { text ->
+                                    val filtered = text.filter { char -> char.isDigit() || char == '.' }.take(12)
+                                    if (filtered.count { it == '.' } <= 1 && filtered.substringAfter('.', "").length <= 2) supplierDiscountText = filtered
+                                },
+                                modifier = Modifier.fillMaxWidth(),
+                                label = { Text(tr("Supplier discount (₹)", "आपूर्तिकर्ता छूट (₹)")) },
+                                supportingText = if (discountValid) null else ({
+                                    Text(tr("Enter a discount no greater than the items total.", "सामान के कुल से कम या बराबर छूट लिखें।"))
+                                }),
+                                isError = !discountValid,
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                                enabled = !saving,
+                                singleLine = true
+                            )
+                            if (discountAmount.signum() > 0) AmountRow(tr("Supplier discount", "आपूर्तिकर्ता छूट"), "−${money(discountAmount.toDouble())}")
                             AmountRow(tr("Purchase total", "कुल खरीद"), money(total))
                             if ((transportation?.signum() ?: 0) > 0) {
                                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -490,16 +572,25 @@ internal fun ProcurementScreen(
                 Button(
                     onClick = {
                         val chosen = supplier ?: return@Button
-                        val request = PurchaseRequest(requestId, chosen, lines.toList(), "", amount ?: 0.0, method, transportation?.toDouble() ?: 0.0, transportationPaidSeparately, invoiceDate.toString(), invoiceImageBase64, transportationPaymentMethod)
+                        val request = PurchaseRequest(
+                            requestId, chosen, lines.toList(), "", amount ?: 0.0, method,
+                            transportation?.toDouble() ?: 0.0, transportationPaidSeparately,
+                            invoiceDate.toString(), invoiceImageBase64, transportationPaymentMethod,
+                            discountAmount.toDouble()
+                        )
                         saving = true; error = null
                         scope.launch {
-                            try { saved = savePurchase(request) }
+                            try {
+                                val result = savePurchase(request)
+                                ProcurementDraftCache.clear(context)
+                                saved = result
+                            }
                             catch (cancel: CancellationException) { throw cancel }
                             catch (failure: Exception) { error = failure.message ?: "Could not save purchase. Retry." }
                             finally { saving = false }
                         }
                     },
-                    enabled = !saving && supplier != null && amount != null && amount <= supplierTotal &&
+                    enabled = !saving && supplier != null && discountValid && amount != null && amount <= supplierTotal &&
                         kotlin.math.abs(amount * 100 - kotlin.math.round(amount * 100)) < 0.000001 &&
                         (amount == 0.0 || method.isNotBlank()) &&
                         (!transportationPaidSeparately || (transportation?.signum() ?: 0) == 0 || transportationPaymentMethod.isNotBlank()),
@@ -511,7 +602,7 @@ internal fun ProcurementScreen(
     if (confirmDiscard) {
         AlertDialog(onDismissRequest = { confirmDiscard = false }, title = { Text(tr("Discard purchase?", "खरीद हटाएँ?")) },
             text = { Text(tr("This purchase is still unsaved.", "यह खरीद अभी सहेजी नहीं गई है।")) },
-            confirmButton = { TextButton(onClick = onBack) { Text(tr("Discard", "हटाएँ")) } },
+            confirmButton = { TextButton(onClick = { ProcurementDraftCache.clear(context); onBack() }) { Text(tr("Discard", "हटाएँ")) } },
             dismissButton = { TextButton(onClick = { confirmDiscard = false }) { Text(tr("Keep editing", "बदलते रहें")) } })
     }
     if (newSupplier) {
@@ -578,6 +669,9 @@ internal fun ProcurementScreen(
                         }
                         if (purchase.hasInvoicePhoto) {
                             TextButton(onClick = { viewedInvoice = purchase.number }) { Text(tr("View supplier bill", "आपूर्तिकर्ता बिल देखें")) }
+                        }
+                        if (purchase.supplierDiscount > 0) {
+                            AmountRow(tr("Supplier discount", "आपूर्तिकर्ता छूट"), "−${money(purchase.supplierDiscount)}")
                         }
                         AmountRow(tr("Total", "कुल"), money(purchase.total))
                         AmountRow(tr("Due", "बाकी"), money(purchase.due))

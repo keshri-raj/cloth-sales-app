@@ -2,6 +2,7 @@ package com.shop.salesapp.ui.procurement
 
 import com.shop.salesapp.data.remote.Product
 import com.shop.salesapp.data.remote.PurchaseLine
+import com.shop.salesapp.ui.product.compareCatalogProducts
 import com.shop.salesapp.ui.product.PriceTarget
 import com.shop.salesapp.ui.product.calculatePrice
 import org.junit.Assert.*
@@ -23,6 +24,20 @@ class ProcurementTest {
         val matches = similarCatalogProducts("wool toch 32", products)
         assertEquals("SKU-32", matches.first().sku)
         assertTrue(matches.any { it.sku == "SKU-28" })
+    }
+
+    @Test fun procurementPickerUsesCatalogueNameGenderSizeOrdering() {
+        val variants = listOf(
+            Product("W-40", "Blouse", "Tops", 150, 4.0, sizeVariant = "40", gender = "Women"),
+            Product("M-32", "Blouse", "Tops", 150, 4.0, sizeVariant = "32", gender = "Men"),
+            Product("W-32", "Blouse", "Tops", 150, 4.0, sizeVariant = "32", gender = "Women"),
+            Product("A-1", "Angora", "Caps", 150, 4.0, sizeVariant = "One size", gender = "Unisex")
+        )
+
+        val expected = variants.sortedWith(::compareCatalogProducts).map { it.sku }
+        assertEquals(expected, similarCatalogProducts("", variants).map { it.sku })
+        val blouseOrder = variants.filter { it.name == "Blouse" }.sortedWith(::compareCatalogProducts).map { it.sku }
+        assertEquals(blouseOrder, similarCatalogProducts("Blouse", variants).map { it.sku })
     }
 
     @Test fun allCatalogueItemsAndMatchesRemainAccessible() {
@@ -77,5 +92,24 @@ class ProcurementTest {
         val line = PurchaseLine("SKU-RUBY", "Ruby", "", "Blankets", "PIECE", "KG", 2.0, 9.25, 110.0, 260)
         assertEquals(1017.50, line.lineTotal, 0.0)
         assertEquals(220.0, line.copy(pricingUnit = "PIECE").lineTotal, 0.0)
+    }
+
+    @Test fun receiveAndMappedSelectionsForSameSkuSurviveModeSwitchAndToggleIndependently() {
+        val receive = PurchaseLine("SKU-RUBY", "Ruby", "", "Blankets", "PIECE", "PIECE", 1.0, 0.0, 100.0, 150)
+        val mapped = receive.copy(mapExistingStock = true)
+        val selected = mutableListOf<PurchaseLine>()
+
+        // Selecting a product in each segmented-control mode retains both purchase lines.
+        toggleProcurementSelection(selected, receive)
+        toggleProcurementSelection(selected, mapped)
+        assertEquals(listOf(receive, mapped), selected)
+
+        // Removing the received line does not clear the mapped opening-stock line.
+        toggleProcurementSelection(selected, receive)
+        assertEquals(listOf(mapped), selected)
+
+        // The same SKU can then be selected for receipt again independently.
+        toggleProcurementSelection(selected, receive)
+        assertEquals(listOf(mapped, receive), selected)
     }
 }

@@ -20,7 +20,7 @@ const APP = {
     'Sales Returns': ['Return ID', 'Date', 'Invoice #', 'Sales Item Row', 'Customer ID', 'Customer Name', 'Customer Phone', 'SKU', 'Product Name', 'Quantity Returned', 'Unit', 'Measure Quantity Returned', 'Pricing Unit', 'Unit Price', 'Return Amount', 'Settlement', 'Refund Method', 'Credit Issued', 'Reason', 'Processed By', 'Status', 'Client Request ID'],
     Payments: ['Payment ID', 'Date', 'Customer ID', 'Customer Phone', 'Invoice #', 'Amount', 'Payment Method', 'Received By', 'Notes', 'Receipt #', 'Client Request ID', 'Status'],
     Suppliers: ['Supplier ID', 'Name', 'Phone', 'Created By'],
-    'Purchase Orders': ['PO #', 'Date', 'Supplier', 'Items', 'PO Total', 'Payment Status', 'Supplier ID', 'Invoice Reference', 'Amount Paid', 'Amount Due', 'Client Request ID', 'Created By', 'Transportation Cost', 'Transportation Paid Separately', 'Supplier Invoice Date', 'Supplier Invoice Image ID', 'Transportation Payment Method'],
+    'Purchase Orders': ['PO #', 'Date', 'Supplier', 'Items', 'PO Total', 'Payment Status', 'Supplier ID', 'Invoice Reference', 'Amount Paid', 'Amount Due', 'Client Request ID', 'Created By', 'Transportation Cost', 'Transportation Paid Separately', 'Supplier Invoice Date', 'Supplier Invoice Image ID', 'Transportation Payment Method', 'Supplier Discount'],
     'Purchase Items': ['PO #', 'Date', 'SKU', 'Product Name', 'Category', 'Quantity', 'Unit Cost', 'Line Total', 'Unit', 'Pricing Unit', 'Measure Quantity', 'Batch ID', 'Transportation Cost', 'Landed Unit Cost', 'Rounded Cost Price', 'Mapped Existing Stock'],
     'Finance Entries': ['Entry ID', 'Date', 'Type', 'Category', 'Amount', 'Paid Amount', 'Due Amount', 'Cash Amount', 'Bank Amount', 'Unallocated Amount', 'Method', 'Description', 'Reference', 'Client Request ID', 'Created By'],
     'Supplier Payments': ['Payment ID', 'Date', 'Supplier ID', 'PO #', 'Amount', 'Method', 'Recorded By'],
@@ -995,7 +995,7 @@ function procurementOverview_(config) {
     }),
     purchases: tables['Purchase Orders'].rows.map(function(row) {
       return { number: String(row['PO #']), date: historyDate_(row.Date), supplier: String(row.Supplier || ''),
-        total: Number(row['PO Total'] || 0), paid: Number(row['Amount Paid'] || 0),
+        total: Number(row['PO Total'] || 0), paid: Number(row['Amount Paid'] || 0), supplierDiscount: Number(row['Supplier Discount'] || 0),
         due: Number(row['Amount Due'] || 0), items: Number(row.Items || 0),
         supplierInvoiceDate: String(row['Supplier Invoice Date'] || ''), hasInvoicePhoto: !!String(row['Supplier Invoice Image ID'] || '').trim() };
     }).reverse()
@@ -1245,7 +1245,14 @@ function createProcurement_(config, payload, userEmail) {
   if (transportationMethod && !['Cash', 'UPI', 'Card', 'Bank transfer'].includes(transportationMethod)) {
     throw apiError_('Choose a valid transportation payment method.', 400);
   }
-  const supplierTotal = batchCost_(total - (transportationPaidSeparately ? transportation : 0));
+  const merchandiseTotal = batchCost_(total - transportation);
+  const supplierDiscount = Number(payload.supplierDiscount === undefined ? 0 : payload.supplierDiscount);
+  if (!Number.isFinite(supplierDiscount) || supplierDiscount < 0 || supplierDiscount > merchandiseTotal + 0.000001 ||
+      Math.abs(supplierDiscount * 100 - Math.round(supplierDiscount * 100)) > 0.000001) {
+    throw apiError_('Enter a valid supplier discount no greater than the items total.', 400);
+  }
+  const netTotal = batchCost_(total - supplierDiscount);
+  const supplierTotal = batchCost_(netTotal - (transportationPaidSeparately ? transportation : 0));
   const paid = Number(payload.paid || 0), method = String(payload.method || '').trim();
   if (!Number.isFinite(paid) || paid < 0 || paid > supplierTotal || Math.abs(paid * 100 - Math.round(paid * 100)) > 0.000001 ||
       (paid > 0 && !['Cash','UPI','Card','Bank transfer'].includes(method))) throw apiError_('Enter a valid paid amount and payment method.', 400);
@@ -1253,12 +1260,13 @@ function createProcurement_(config, payload, userEmail) {
   const totalPaid = batchCost_(paid + (transportationPaidSeparately ? transportation : 0));
   const reference = String(payload.invoiceReference || '').trim().slice(0,120);
   const orderRecord = {
-    'PO #': number, Date: date, Supplier: String(supplierRow.Name), Items: inputs.length, 'PO Total': total,
+    'PO #': number, Date: date, Supplier: String(supplierRow.Name), Items: inputs.length, 'PO Total': netTotal,
     'Payment Status': due === 0 ? 'Paid' : totalPaid === 0 ? 'Due' : 'Partial',
     'Supplier ID': String(supplierRow['Supplier ID']), 'Invoice Reference': reference,
     'Amount Paid': totalPaid, 'Amount Due': due, 'Client Request ID': requestId, 'Created By': userEmail,
     'Transportation Cost': transportation, 'Transportation Paid Separately': transportationPaidSeparately,
-    'Supplier Invoice Date': invoiceDate, 'Supplier Invoice Image ID': '', 'Transportation Payment Method': transportationMethod
+    'Supplier Invoice Date': invoiceDate, 'Supplier Invoice Image ID': '', 'Transportation Payment Method': transportationMethod,
+    'Supplier Discount': supplierDiscount
   };
   plans.push({ title: 'Purchase Orders', table: orders, rowNumber: orderRow, record: orderRecord });
   if (paid > 0) {
@@ -1277,7 +1285,7 @@ function createProcurement_(config, payload, userEmail) {
     unallocated: supplierAllocation.unallocated + freightAllocation.unallocated
   };
   const paymentMethods = [paid > 0 ? method : '', transportationMethod].filter(Boolean);
-  const financeRecord = financeRecord_('EXPENSE', 'Procurement', total, totalPaid,
+  const financeRecord = financeRecord_('EXPENSE', 'Procurement', netTotal, totalPaid,
     Array.from(new Set(paymentMethods)).join(' + '), String(supplierRow.Name), number, 'procurement:' + requestId, userEmail, date, allocation);
   plans.push({ title: finance.title, table: finance, rowNumber: nextFreeRow_(finance), record: financeRecord });
   const priceUpdates = [];
@@ -1347,7 +1355,7 @@ function createProcurement_(config, payload, userEmail) {
     }
     throw error;
   }
-  return { number: number, total: total, due: due };
+  return { number: number, total: netTotal, due: due };
 }
 
 function addStockAdjustment_(config, payload, adminEmail) {

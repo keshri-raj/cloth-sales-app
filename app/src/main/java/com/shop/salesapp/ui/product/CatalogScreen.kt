@@ -41,6 +41,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CheckboxDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -494,7 +495,9 @@ internal fun CatalogProductRow(
     onAddVariant: (() -> Unit)? = null,
     stockSelected: Boolean = false,
     variantSelected: Boolean = false,
-    showLeftCheckbox: Boolean = false
+    showLeftCheckbox: Boolean = false,
+    mappedSelected: Boolean = false,
+    activeMapMode: Boolean = false
 ) {
     val qrBitmap = if (showStockAndQr) remember(product.sku) { createQrBitmap(product.sku).asImageBitmap() } else null
     val priceUnit = product.priceUnit()
@@ -510,21 +513,23 @@ internal fun CatalogProductRow(
         product.stock <= LOW_STOCK_THRESHOLD -> Color(0xFF7A5100)
         else -> Color(0xFF166534)
     }
-    val rowColor = if (selectionMode && selected) Color(0xFFFFF7E4) else Color(0xFFFFFFFF)
-    val rowBorder = if (selectionMode && selected) Color(0xFFF0D49B) else Color(0xFFDDE2E8)
+    val activeRowSelected = if (activeMapMode) mappedSelected else stockSelected
+    val rowSelected = if (showLeftCheckbox) stockSelected || mappedSelected || variantSelected else selectionMode && selected
+    val rowColor = if (rowSelected) Color(0xFFEAF3FF) else Color(0xFFFFFFFF)
+    val rowBorder = if (rowSelected) Color(0xFF2E78B7) else Color(0xFFDDE2E8)
     val isOutOfStock = product.stock <= 0.0
     val isLowStock = product.stock > 0.0 && product.stock <= LOW_STOCK_THRESHOLD
-    BoxWithConstraints(Modifier.fillMaxWidth().padding(bottom = 8.dp)) {
+    BoxWithConstraints(Modifier.fillMaxWidth().padding(bottom = if (showLeftCheckbox) 6.dp else 8.dp)) {
         val scale = ((maxWidth.value / 366f)).coerceIn(0.85f, 1.15f)
         fun dpSize(value: Float) = (value * scale).dp
         fun spSize(value: Float) = value.sp
-        val thumbSize = if (showLeftCheckbox) 80.dp else 110.dp
+        val thumbSize = if (showLeftCheckbox) 84.dp else 110.dp
         val actionWidth = 70.dp
         val qrSize = 60.dp
-        val padding = 10.dp
+        val padding = if (showLeftCheckbox) 8.dp else 10.dp
 
         Surface(
-            modifier = Modifier.fillMaxWidth().heightIn(min = 132.dp).clickable {
+            modifier = Modifier.fillMaxWidth().heightIn(min = if (showLeftCheckbox) 100.dp else 132.dp).clickable {
                 if (selectionMode) onToggleSelection() else onDetails()
             },
             shape = RoundedCornerShape(14.dp),
@@ -539,7 +544,18 @@ internal fun CatalogProductRow(
                 ) {
                     Box(Modifier.size(thumbSize).clip(RoundedCornerShape(10.dp))) {
                         BillClothThumbnail(product, imageLoader, Modifier.fillMaxSize())
-                        if (showStockAndQr) Surface(
+                        if (showLeftCheckbox && (stockSelected || mappedSelected)) Row(
+                            Modifier.align(Alignment.TopEnd).padding(3.dp),
+                            horizontalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            if (stockSelected) Surface(shape = RoundedCornerShape(5.dp), color = Color(0xFFDCFCE7)) {
+                                Text(tr("Receive", "रिसीव"), color = Color(0xFF166534), fontSize = 8.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 3.dp, vertical = 1.dp), maxLines = 1)
+                            }
+                            if (mappedSelected) Surface(shape = RoundedCornerShape(5.dp), color = Color(0xFFE1EEFF)) {
+                                Text(tr("Map", "मैप"), color = Color(0xFF103D68), fontSize = 8.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 3.dp, vertical = 1.dp), maxLines = 1)
+                            }
+                        }
+                        if (showStockAndQr || showLeftCheckbox) Surface(
                             modifier = Modifier.align(Alignment.BottomStart).padding(start = 5.dp, bottom = 5.dp),
                             shape = RoundedCornerShape(11.dp), color = stockBackground
                         ) {
@@ -548,21 +564,57 @@ internal fun CatalogProductRow(
                     }
                     Spacer(Modifier.width(10.dp))
                     Column(Modifier.weight(1f).align(Alignment.CenterVertically), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                        Text(product.name, color = Color(0xFF062B49), fontSize = 16.sp, lineHeight = 19.sp, fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        Text(product.name, color = Color(0xFF062B49), fontSize = if (showLeftCheckbox) 15.sp else 16.sp, lineHeight = if (showLeftCheckbox) 17.sp else 19.sp, fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis)
                         Text(product.sku, color = Color(0xFF656D78), fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         Row(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalAlignment = Alignment.CenterVertically) {
                             Surface(shape = RoundedCornerShape(5.dp), color = Color(0xFFF0F1F3)) {
-                                Text(product.sizeVariant.ifBlank { tr("One size", "एक साइज़") }, Modifier.heightIn(min = 20.dp).padding(horizontal = 6.dp), color = Color(0xFF41464D), fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                                Text(product.sizeVariant.ifBlank { tr("One size", "एक साइज़") }, Modifier.heightIn(min = 20.dp).padding(horizontal = 6.dp), color = Color(0xFF41464D), fontSize = if (showLeftCheckbox) 11.sp else 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
                             }
                             if (product.gender.isNotBlank()) Surface(shape = RoundedCornerShape(5.dp), color = Color(0xFFE1EEFF)) {
-                                Text(product.gender, Modifier.heightIn(min = 20.dp).padding(horizontal = 6.dp), color = Color(0xFF103D68), fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                                Text(product.gender, Modifier.heightIn(min = 20.dp).padding(horizontal = 6.dp), color = Color(0xFF103D68), fontSize = if (showLeftCheckbox) 11.sp else 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
                             }
                         }
                         Row(Modifier.padding(top = 3.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                            Text("₹${product.price}", color = Color(0xFFB9470A), fontSize = 17.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+                            Text("₹${product.price}", color = Color(0xFFB9470A), fontSize = if (showLeftCheckbox) 16.sp else 17.sp, fontWeight = FontWeight.Bold, maxLines = 1)
                             Text("/ ${if (priceUnit == "PIECE") "pc" else unitShort(priceUnit)}", color = Color(0xFF41464D), fontSize = 14.sp, fontWeight = FontWeight.Medium, maxLines = 1)
                         }
                     }
+                    if (showLeftCheckbox) {
+                        Spacer(Modifier.width(4.dp))
+                        Column(Modifier.width(82.dp).height(84.dp), horizontalAlignment = Alignment.End) {
+                            Box(Modifier.size(34.dp), contentAlignment = Alignment.Center) {
+                                Checkbox(
+                                    checked = activeRowSelected,
+                                    onCheckedChange = { onDetails() },
+                                    modifier = Modifier.size(30.dp),
+                                    colors = CheckboxDefaults.colors(
+                                        checkedColor = Color(0xFF087236),
+                                        uncheckedColor = Color(0xFF41464D),
+                                        checkmarkColor = Color.White
+                                    )
+                                )
+                            }
+                            Spacer(Modifier.weight(1f))
+                            if (onAddVariant != null) Box(
+                                Modifier.width(82.dp).height(48.dp).clickable(onClick = onAddVariant),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Surface(
+                                    Modifier.width(78.dp).height(28.dp),
+                                    shape = RoundedCornerShape(8.dp),
+                                    color = Color.White,
+                                    border = BorderStroke(1.5.dp, Color(0xFF087236))
+                                ) {
+                                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.Center) {
+                                        Icon(Icons.Rounded.Add, null, tint = Color(0xFF087236), modifier = Modifier.size(15.dp))
+                                        Spacer(Modifier.width(1.dp))
+                                        Text(tr("Variant", "वेरिएंट"), color = Color(0xFF087236), fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                                    }
+                                }
+                            }
+                            else Spacer(Modifier.height(48.dp))
+                        }
+                    } else {
                     Spacer(Modifier.width(9.dp))
                     Box(Modifier.width(1.dp).height(100.dp).background(Color(0xFFDDE2E8)).align(Alignment.CenterVertically))
                     Spacer(Modifier.width(9.dp))
@@ -603,6 +655,7 @@ internal fun CatalogProductRow(
                                 Image(qrBitmap, contentDescription = tr("Show QR code", "QR कोड दिखाएँ"), modifier = Modifier.size(50.dp))
                             }
                         }
+                    }
                     }
                 }
 
