@@ -557,15 +557,15 @@ internal fun ProcurementScreen(
                             }
                             OutlinedTextField(paid, { paid = it }, Modifier.fillMaxWidth(), label = { Text(if (transportationPaidSeparately) tr("Paid to supplier (₹)", "आपूर्तिकर्ता को भुगतान (₹)") else tr("Paid now (₹)", "अभी भुगतान (₹)")) },
                                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), enabled = !saving, singleLine = true)
+                            Text(tr("Payment method", "भुगतान का तरीका"), color = Ink, fontWeight = FontWeight.SemiBold)
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                                listOf("Cash", "UPI", "Card").forEach { option ->
+                                    FilterChip(selected = method == option, onClick = { method = option }, label = { Text(option) },
+                                        enabled = !saving, modifier = Modifier.weight(1f))
+                                }
+                            }
                             AmountRow(tr("Balance due", "बाकी राशि"), amount?.let { money((supplierTotal - it).coerceAtLeast(0.0)) } ?: "—",
                                 MaterialTheme.colorScheme.error)
-                        }
-                    }
-                    if ((amount ?: 0.0) > 0) {
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                            listOf("Cash", "UPI", "Card").forEach { option ->
-                                FilterChip(selected = method == option, onClick = { method = option }, label = { Text(option) }, enabled = !saving, modifier = Modifier.weight(1f))
-                            }
                         }
                     }
                 }
