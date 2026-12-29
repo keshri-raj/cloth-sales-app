@@ -1,5 +1,6 @@
 package com.shop.salesapp.ui.finance
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.pager.HorizontalPager
@@ -9,7 +10,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.KeyboardOptions
@@ -19,6 +20,11 @@ import androidx.compose.material.icons.rounded.SwapHoriz
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Inventory2
+import androidx.compose.material.icons.rounded.LocalAtm
+import androidx.compose.material.icons.automirrored.rounded.ReceiptLong
+import androidx.compose.material.icons.rounded.Redeem
+import androidx.compose.material.icons.automirrored.rounded.AssignmentReturn
 import androidx.compose.material.icons.rounded.ArrowDownward
 import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material3.*
@@ -26,10 +32,12 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.shop.salesapp.data.remote.FinanceEntry
@@ -37,6 +45,8 @@ import com.shop.salesapp.data.remote.FinanceEntryRequest
 import com.shop.salesapp.data.remote.financeTotals
 import com.shop.salesapp.data.remote.FinanceTotals
 import java.time.LocalDate
+import java.time.LocalTime
+import java.time.format.DateTimeFormatter
 import java.time.ZoneId
 import com.shop.salesapp.ui.common.ScreenHeader
 import com.shop.salesapp.ui.theme.Ink
@@ -81,6 +91,7 @@ internal fun FinanceScreen(
     var period by remember { mutableStateOf("Month") }
     var showAll by remember { mutableStateOf(false) }
     var editor by remember { mutableStateOf<String?>(null) }
+    var selectedEntry by remember { mutableStateOf<FinanceEntry?>(null) }
     var settlementEntry by remember { mutableStateOf<FinanceEntry?>(null) }
 
     LaunchedEffect(refresh) {
@@ -130,7 +141,7 @@ internal fun FinanceScreen(
         ScreenHeader(if (showAll) tr("Transactions", "लेनदेन") else tr("Finance", "वित्त"),
             if (showAll) ({ showAll = false }) else onBack, { refresh++ }, loading, true)
         error?.let { Text(it, color = MaterialTheme.colorScheme.error, fontSize = 13.sp) }
-        LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(10.dp),
+        LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp),
             contentPadding = PaddingValues(top = 6.dp, bottom = 16.dp)) {
             if (!showAll) {
                 item {
@@ -157,7 +168,7 @@ internal fun FinanceScreen(
                 }
                 item {
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                        Text(tr("Recent", "हाल के लेनदेन"), Modifier.weight(1f), fontWeight = FontWeight.Bold, fontSize = 18.sp, color = Ink)
+                        Text(tr("Recent transactions", "हाल के लेनदेन"), Modifier.weight(1f), fontWeight = FontWeight.Bold, fontSize = 18.sp, color = Ink)
                         TextButton(onClick = { filter = "ALL"; showAll = true }) { Text(tr("View all", "सभी देखें"), color = IncomeGreen) }
                     }
                 }
@@ -166,7 +177,24 @@ internal fun FinanceScreen(
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                         listOf("ALL" to tr("All", "सभी"), "DEPOSIT" to tr("In", "जमा"), "EXPENSE" to tr("Out", "खर्च"),
                             "TRANSFER" to tr("Transfer", "ट्रांसफर"), "DUE" to tr("Due", "बाकी")).forEach { (key,label) ->
-                            FilterChip(selected = filter == key, onClick = { filter = key }, label = { Text(label, fontSize = 11.sp) })
+                            val selected = filter == key
+                            val colors = MaterialTheme.colorScheme
+                            Surface(
+                                modifier = Modifier.weight(1f).height(48.dp),
+                                shape = RoundedCornerShape(8.dp),
+                                color = if (selected) colors.secondaryContainer else colors.surface,
+                                contentColor = if (selected) colors.onSecondaryContainer else colors.onSurface,
+                                border = BorderStroke(1.dp, if (selected) colors.secondaryContainer else colors.outlineVariant)
+                            ) {
+                                Box(
+                                    Modifier.selectable(selected, role = Role.Tab, onClick = { filter = key })
+                                        .padding(horizontal = 2.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(label, fontSize = 11.sp, maxLines = 1, softWrap = false,
+                                        overflow = TextOverflow.Ellipsis)
+                                }
+                            }
                         }
                     }
                 }
@@ -174,18 +202,38 @@ internal fun FinanceScreen(
             val visible = if (showAll) entries.filter { filter == "ALL" || (filter == "DUE" && it.due > 0) ||
                     (filter == "DEPOSIT" && it.type == "RECEIPT") || (filter == "EXPENSE" && it.type in listOf("REFUND", "EXPENSE_PAYMENT", "GIFT_EXPENSE")) || it.type == filter }
                 else entries.take(5)
-            items(visible, key = { it.id }) { entry ->
-                FinanceEntryCard(entry, onAction = when {
-                    entry.category == "Procurement" -> onPurchase
-                    entry.type == "EXPENSE" && entry.due > 0 -> ({ settlementEntry = entry; editor = "EXPENSE_PAYMENT" })
-                    else -> null
-                })
+            visible.forEachIndexed { index, entry ->
+                val day = entry.date.take(10)
+                if (index == 0 || visible[index - 1].date.take(10) != day) {
+                    item(key = "date-${entry.id}") {
+                        Surface(shape = CircleShape, color = MaterialTheme.colorScheme.surfaceVariant) {
+                            Text(financeDate(entry.date), Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                                color = Ink, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                        }
+                    }
+                }
+                item(key = entry.id) {
+                    FinanceEntryCard(entry) { selectedEntry = entry }
+                }
             }
             if (visible.isEmpty()) item {
                 Text(if (loading) tr("Loading finance entries…", "वित्त विवरण लोड हो रहे हैं…") else tr("No entries yet", "अभी कोई विवरण नहीं"),
                     color = Muted, modifier = Modifier.padding(vertical = 12.dp))
             }
         }
+    }
+    selectedEntry?.let { entry ->
+        val action: (() -> Unit)? = when {
+            entry.category == "Procurement" -> onPurchase
+            entry.type == "EXPENSE" && entry.due > 0 -> ({
+                settlementEntry = entry
+                editor = "EXPENSE_PAYMENT"
+            })
+            else -> null
+        }
+        FinanceEntryDetails(entry, onDismiss = { selectedEntry = null }, onAction = action?.let {
+            { selectedEntry = null; it() }
+        })
     }
     editor?.let { type ->
         FinanceEntryDialog(type, totals, settlementEntry.takeIf { type == "EXPENSE_PAYMENT" }, onDismiss = { editor = null; settlementEntry = null }, save = { request ->
@@ -518,33 +566,101 @@ private fun FinanceAmountRow(label: String, amount: Double, color: Color = Ink) 
 }
 
 @Composable
-private fun FinanceEntryCard(entry: FinanceEntry, onAction: (() -> Unit)?) {
-    val deposit = entry.type in listOf("DEPOSIT", "RECEIPT")
-    val transfer = entry.type == "TRANSFER"
-    val color = if (deposit) IncomeGreen else if (transfer) Ink else ExpenseRed
-    Surface(Modifier.fillMaxWidth(), shape = RoundedCornerShape(12.dp), color = Color.White) {
-        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Icon(if (deposit) Icons.Rounded.ArrowDownward else if (transfer) Icons.Rounded.SwapHoriz else Icons.Rounded.ArrowUpward, null, tint = color)
-                Spacer(Modifier.width(9.dp))
-                Column(Modifier.weight(1f)) {
-                    Text(entry.category, color = Ink, fontWeight = FontWeight.Bold)
-                    Text(entry.date, color = Muted, fontSize = 12.sp)
+private fun financeDate(date: String): String =
+    runCatching { LocalDate.parse(date.take(10)).format(DateTimeFormatter.ofPattern("dd MMM yyyy")) }
+        .getOrNull() ?: date.ifBlank { tr("Unknown date", "अज्ञात तारीख") }
+
+private fun financeTime(date: String): String? =
+    runCatching { LocalTime.parse(date.substring(11, 16)).format(DateTimeFormatter.ofPattern("h:mm a")) }
+        .getOrNull()
+
+@Composable
+private fun FinanceEntryCard(entry: FinanceEntry, onClick: () -> Unit) {
+    val incoming = entry.type in listOf("DEPOSIT", "RECEIPT", "SUPPLIER_REFUND")
+    val outgoing = entry.type in listOf("EXPENSE", "REFUND", "EXPENSE_PAYMENT") && entry.paid > 0
+    val color = when {
+        incoming -> IncomeGreen
+        outgoing -> ExpenseRed
+        else -> Ink
+    }
+    val sign = when {
+        incoming && entry.amount > 0 -> "+"
+        outgoing -> "−"
+        else -> ""
+    }
+    val icon = when {
+        entry.category == "Procurement" -> Icons.Rounded.Inventory2
+        entry.type == "RECEIPT" -> Icons.Rounded.AccountBalanceWallet
+        entry.type == "REFUND" -> Icons.AutoMirrored.Rounded.AssignmentReturn
+        entry.type in listOf("DEPOSIT", "SUPPLIER_REFUND") -> Icons.Rounded.LocalAtm
+        entry.type == "TRANSFER" -> Icons.Rounded.SwapHoriz
+        entry.type == "GIFT_EXPENSE" -> Icons.Rounded.Redeem
+        else -> Icons.AutoMirrored.Rounded.ReceiptLong
+    }
+    val amount = if (outgoing) entry.paid else entry.amount
+    val details = listOf(entry.description, entry.method).filter { it.isNotBlank() }.joinToString(" · ")
+    Surface(
+        onClick = onClick,
+        modifier = Modifier.fillMaxWidth().heightIn(min = 84.dp),
+        shape = RoundedCornerShape(12.dp),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        color = MaterialTheme.colorScheme.surface
+    ) {
+        Row(
+            Modifier.padding(12.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Box(Modifier.size(36.dp).background(color.copy(alpha = 0.10f), RoundedCornerShape(10.dp)),
+                contentAlignment = Alignment.Center) {
+                Icon(icon, contentDescription = null, modifier = Modifier.size(20.dp), tint = color)
+            }
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(entry.category, color = Ink, fontSize = 15.sp, fontWeight = FontWeight.Bold,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis)
+                if (entry.reference.isNotBlank()) {
+                    Text(entry.reference, color = Muted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
-                Text((if (deposit) "+" else if (transfer) "" else if (entry.paid > 0) "−" else "") + financeMoney(if (transfer || deposit || entry.paid == 0.0) entry.amount else entry.paid), color = color, fontWeight = FontWeight.Bold, fontSize = 18.sp)
+                if (details.isNotBlank()) {
+                    Text(details, color = Muted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
             }
-            if (entry.description.isNotBlank()) Text(entry.description, color = Ink, fontSize = 13.sp)
-            if (entry.reference.isNotBlank()) Text(entry.reference, color = Muted, fontSize = 12.sp)
-            if (!deposit && entry.due > 0) {
-                FinanceAmountRow(tr("Paid", "भुगतान"), entry.paid)
-                FinanceAmountRow(tr("Due", "बाकी"), entry.due, ExpenseRed)
+            Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(sign + financeMoney(amount), color = color, fontWeight = FontWeight.Bold, fontSize = 18.sp)
+                financeTime(entry.date)?.let { Text(it, color = Muted, fontSize = 12.sp) }
             }
-            if (entry.method.isNotBlank()) Text(entry.method, color = Muted, fontSize = 12.sp)
-            if (onAction != null) TextButton(onClick = onAction) {
-                Text(if (entry.category == "Procurement") tr("View purchases", "खरीद देखें") else tr("Pay outstanding", "बाकी भुगतान"), color = IncomeGreen)
-            }
+            Icon(Icons.Rounded.ChevronRight, contentDescription = null, modifier = Modifier.size(18.dp), tint = Muted)
         }
     }
+}
+
+@Composable
+private fun FinanceEntryDetails(entry: FinanceEntry, onDismiss: () -> Unit, onAction: (() -> Unit)?) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(entry.category) },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(listOfNotNull(financeDate(entry.date), financeTime(entry.date)).joinToString(" · "))
+                if (entry.reference.isNotBlank()) Text(entry.reference)
+                if (entry.description.isNotBlank()) Text(entry.description)
+                if (entry.method.isNotBlank()) Text(entry.method)
+                FinanceAmountRow(tr("Amount", "राशि"), entry.amount)
+                if (entry.due > 0) {
+                    FinanceAmountRow(tr("Paid", "भुगतान"), entry.paid)
+                    FinanceAmountRow(tr("Due", "बाकी"), entry.due, ExpenseRed)
+                }
+            }
+        },
+        confirmButton = {
+            if (onAction != null) TextButton(onClick = onAction) {
+                Text(if (entry.category == "Procurement") tr("View purchases", "खरीद देखें") else tr("Pay outstanding", "बाकी भुगतान"))
+            } else TextButton(onClick = onDismiss) { Text(tr("Close", "बंद करें")) }
+        },
+        dismissButton = {
+            if (onAction != null) TextButton(onClick = onDismiss) { Text(tr("Close", "बंद करें")) }
+        }
+    )
 }
 
 @Composable
