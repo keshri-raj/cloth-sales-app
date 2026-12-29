@@ -46,3 +46,8 @@ fun unitPriceHindi(unit: String): String = when (normalizedUnit(unit)) {
     "METRE" -> "प्रति मीटर"
     else -> "प्रति पीस"
 }
+
+internal fun stepReturnPieces(selected: Int, change: Int, remainingQuantity: Double): Int {
+    val maximum = kotlin.math.floor(remainingQuantity.coerceAtLeast(0.0) + 0.0001).toInt()
+    return (selected.toLong() + change).coerceIn(0L, maximum.toLong()).toInt()
+}

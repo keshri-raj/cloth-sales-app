@@ -731,7 +731,7 @@ internal fun SalesApp(operationScope: CoroutineScope) {
             backStack.add(screen)
             screen = destination
             selectedTab = when (destination) {
-                Screen.BillCenter, Screen.Bill, Screen.Bills -> 0
+                Screen.BillCenter, Screen.Bill, Screen.Bills, Screen.Returns -> 0
                 Screen.Customer, Screen.CustomerDetail, Screen.AddCustomer -> 1
                 Screen.ProductCenter, Screen.Procurement, Screen.Search, Screen.Catalog, Screen.ProductDetail, Screen.AddProduct, Screen.PlaceOrder, Screen.OrderRequests, Screen.OrderRequestDetail -> 2
                 Screen.Payments, Screen.CollectPayment, Screen.Finance -> 3
@@ -746,7 +746,7 @@ internal fun SalesApp(operationScope: CoroutineScope) {
         if (screen == Screen.Bill && editingInvoiceNumber != null) editingInvoiceNumber = null
         screen = if (backStack.isNotEmpty()) backStack.removeAt(backStack.lastIndex) else Screen.Home
         selectedTab = when (screen) {
-            Screen.BillCenter, Screen.Bill, Screen.Bills -> 0
+            Screen.BillCenter, Screen.Bill, Screen.Bills, Screen.Returns -> 0
             Screen.Customer, Screen.CustomerDetail, Screen.AddCustomer -> 1
             Screen.ProductCenter, Screen.Procurement, Screen.Search, Screen.Catalog, Screen.ProductDetail, Screen.AddProduct, Screen.PlaceOrder, Screen.OrderRequests, Screen.OrderRequestDetail -> 2
             Screen.Payments, Screen.CollectPayment, Screen.Finance -> 3
@@ -1666,7 +1666,7 @@ internal fun SalesApp(operationScope: CoroutineScope) {
     }
 
     LaunchedEffect(screen, idToken, api.isConfigured, isAdministrator) {
-        if ((screen !in setOf(Screen.Bills, Screen.Payments, Screen.Finance, Screen.CollectPayment) && !(screen == Screen.Home && isAdministrator)) || idToken == null || !api.isConfigured) return@LaunchedEffect
+        if ((screen !in setOf(Screen.Bills, Screen.Returns, Screen.Payments, Screen.Finance, Screen.CollectPayment) && !(screen == Screen.Home && isAdministrator)) || idToken == null || !api.isConfigured) return@LaunchedEffect
         val token = idToken ?: return@LaunchedEffect
         while (true) {
             if (!billsLoading) {
@@ -2017,7 +2017,8 @@ internal fun SalesApp(operationScope: CoroutineScope) {
                         restoreBillDraft()
                         navigateTo(Screen.Bill)
                     },
-                    onFindBill = { billsPhone = ""; navigateTo(Screen.Bills) }
+                    onFindBill = { billsPhone = ""; navigateTo(Screen.Bills) },
+                    onReturns = { billsPhone = ""; navigateTo(Screen.Returns) }
                 )
                 Screen.ProductCenter -> ProductCenterScreen(
                     padding = insets,
@@ -2709,7 +2710,7 @@ internal fun SalesApp(operationScope: CoroutineScope) {
                         newCustomerAddress = ""
                     }
                 )
-                Screen.Bills -> BillsScreen(
+                Screen.Bills, Screen.Returns -> BillsScreen(
                     padding = insets,
                     phone = billsPhone,
                     bills = bills,
@@ -2797,7 +2798,8 @@ internal fun SalesApp(operationScope: CoroutineScope) {
                                     .onSuccess { result -> products.clear(); products.addAll(result); ProductCache.save(context, result) }
                             }.onFailure { error -> complete(error.message ?: "Could not record this return.") }
                         }
-                    }
+                    },
+                    returnsMode = screen == Screen.Returns
                 )
                 Screen.Payments -> PaymentsScreen(
                     padding = insets,

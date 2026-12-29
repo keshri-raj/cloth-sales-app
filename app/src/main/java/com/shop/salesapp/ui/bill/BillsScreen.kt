@@ -30,8 +30,11 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Remove
 import androidx.compose.material.icons.rounded.Cancel
 import androidx.compose.material.icons.rounded.CalendarToday
+import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.automirrored.rounded.AssignmentReturn
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Description
@@ -65,6 +68,7 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.graphics.drawable.toBitmap
@@ -77,6 +81,7 @@ import com.shop.salesapp.ui.common.AdminDeletionRequestsSection
 import com.shop.salesapp.ui.common.DetailLine
 import com.shop.salesapp.ui.common.ScreenHeader
 import com.shop.salesapp.ui.model.formatQuantity
+import com.shop.salesapp.ui.model.stepReturnPieces
 import com.shop.salesapp.ui.model.quantityUnit
 import com.shop.salesapp.ui.model.priceUnit
 import com.shop.salesapp.ui.model.requiresMeasuredQuantity
@@ -88,6 +93,10 @@ import com.shop.salesapp.ui.theme.Muted
 import com.shop.salesapp.ui.theme.SoftBlue
 import com.shop.salesapp.ui.theme.Teal
 import com.shop.salesapp.ui.theme.tr
+import java.text.NumberFormat
+import java.time.LocalDate
+import java.time.format.DateTimeFormatter
+import java.util.Locale
 import java.util.UUID
 import kotlin.math.roundToInt
 
@@ -128,12 +137,13 @@ fun BillsScreen(
     onOpenPdf: (ShopInvoice) -> Unit,
     onShareBill: (ShopInvoice) -> Unit,
     sharingBillNumber: String?,
-    onPartialReturn: (PartialReturnRequest, (String?) -> Unit) -> Unit
+    onPartialReturn: (PartialReturnRequest, (String?) -> Unit) -> Unit,
+    returnsMode: Boolean = false
 ) {
     val searchText = phone.trim()
     val searchDigits = CustomerCache.normalizePhone(searchText)
     var typeFilter by remember { mutableStateOf("Bills") }
-    var statusFilter by remember { mutableStateOf("All") }
+    var statusFilter by remember(returnsMode) { mutableStateOf(if (returnsMode) "Eligible bills" else "All") }
     var selectedBillDetails by remember { mutableStateOf<ShopInvoice?>(null) }
     var billToEdit by remember { mutableStateOf<ShopInvoice?>(null) }
     var returnTarget by remember { mutableStateOf<Pair<ShopInvoice, InvoiceLine>?>(null) }
@@ -148,11 +158,13 @@ fun BillsScreen(
             it.customerName.contains(searchText, ignoreCase = true) ||
             (searchDigits.isNotBlank() && CustomerCache.normalizePhone(it.phone).contains(searchDigits))
     }
-    val typeFilteredBills = when (typeFilter) {
-        "Orders" -> searchedBills.filter { it.number.startsWith("ORD") }
+    val typeFilteredBills = when {
+        returnsMode && statusFilter == "History" -> searchedBills.filter { it.hasRecordedReturn() }
+        returnsMode -> searchedBills.filter { !it.number.startsWith("ORD") && !it.isVoided && it.items.any { line -> !line.voided && it.paymentMode != "Gift" && line.lineId > 0 && line.quantity - line.returnedQuantity > 0.0001 } }
+        typeFilter == "Orders" -> searchedBills.filter { it.number.startsWith("ORD") }
         else -> searchedBills.filter { !it.number.startsWith("ORD") }
     }
-    val visibleBills = when (statusFilter) {
+    val visibleBills = if (returnsMode) typeFilteredBills else when (statusFilter) {
         "Paid" -> typeFilteredBills.filter { !it.isVoided && it.due <= 0 && it.paymentMode != "Gift" }
         "Gift" -> typeFilteredBills.filter { !it.isVoided && it.paymentMode == "Gift" }
         "Due" -> typeFilteredBills.filter { !it.isVoided && it.due > 0 }
@@ -161,7 +173,7 @@ fun BillsScreen(
     }
     Column(Modifier.fillMaxSize().padding(padding).padding(horizontal = 18.dp)) {
         Spacer(Modifier.height(14.dp))
-        ScreenHeader(tr("Bills & Orders", "बिल और ऑर्डर"), onBack, onSync, loading, true)
+        ScreenHeader(if (returnsMode) tr("Returns", "रिटर्न") else tr("Bills & Orders", "बिल और ऑर्डर"), onBack, onSync, loading, true)
         OutlinedTextField(
             value = phone,
             onValueChange = onPhone,
@@ -173,8 +185,27 @@ fun BillsScreen(
             shape = RoundedCornerShape(16.dp),
             textStyle = androidx.compose.ui.text.TextStyle(fontSize = 17.sp)
         )
+        if (returnsMode) {
+            Spacer(Modifier.height(10.dp))
+            Row(Modifier.fillMaxWidth().height(44.dp).background(Color(0xFFE8EDF2), RoundedCornerShape(12.dp)).padding(3.dp)) {
+                listOf("Eligible bills" to tr("Start return", "रिटर्न शुरू करें"), "History" to tr("Return history", "रिटर्न इतिहास")).forEach { (key, label) ->
+                    val selected = statusFilter == key
+                    Surface(
+                        modifier = Modifier.weight(1f).fillMaxHeight().clickable { statusFilter = key },
+                        shape = RoundedCornerShape(10.dp), color = if (selected) Color.White else Color.Transparent
+                    ) {
+                        Box(contentAlignment = Alignment.Center) { Text(label, color = if (selected) Ink else Muted, fontSize = 13.sp, fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium) }
+                    }
+                }
+            }
+            Text(
+                if (statusFilter == "History") tr("Recorded returns are grouped by original bill. Open a bill to see returned items.", "दर्ज रिटर्न मूल बिल के अनुसार हैं। लौटाए गए सामान देखने के लिए बिल खोलें।")
+                else tr("Choose the original bill, then select the item you want to return.", "मूल बिल चुनें, फिर वह सामान चुनें जिसे लौटाना है।"),
+                modifier = Modifier.padding(top = 8.dp), color = Muted, fontSize = 13.sp
+            )
+        }
         Spacer(Modifier.height(12.dp))
-        Surface(
+        if (!returnsMode) Surface(
             modifier = Modifier.fillMaxWidth().height(44.dp),
             shape = RoundedCornerShape(14.dp),
             color = Color(0xFFE2E7ED)
@@ -203,7 +234,7 @@ fun BillsScreen(
             }
         }
         Spacer(Modifier.height(10.dp))
-        Row(
+        if (!returnsMode) Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(4.dp)
         ) {
@@ -238,7 +269,7 @@ fun BillsScreen(
             verticalAlignment = Alignment.CenterVertically
         ) {
             Column(Modifier.weight(1f)) {
-                Text(tr("Recent bills & orders", "हाल के बिल और ऑर्डर"), fontSize = 22.sp, fontWeight = FontWeight.Bold, color = Ink)
+            Text(if (returnsMode && statusFilter == "History") tr("Recent returns", "हाल के रिटर्न") else if (returnsMode) tr("Bills eligible for return", "रिटर्न योग्य बिल") else tr("Recent bills & orders", "हाल के बिल और ऑर्डर"), fontSize = 22.sp, fontWeight = FontWeight.Bold, color = Ink)
             }
             Surface(shape = RoundedCornerShape(50), color = Color(0xFFE5F3E7)) {
                 Text(
@@ -251,7 +282,7 @@ fun BillsScreen(
             }
         }
         LazyColumn(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(10.dp), contentPadding = PaddingValues(bottom = 18.dp)) {
-            if (isAdministrator) item { AdminDeletionRequestsSection("BILL", requests, onReviewRequest) }
+            if (!returnsMode && isAdministrator) item { AdminDeletionRequestsSection("BILL", requests, onReviewRequest) }
             itemsIndexed(visibleBills, key = { index, bill -> "bill:$index:${bill.number}" }) { _, bill ->
                 val gift = bill.paymentMode == "Gift"
                 val paid = bill.due <= 0 && !bill.isVoided && !gift
@@ -263,7 +294,9 @@ fun BillsScreen(
                     colors = CardDefaults.cardColors(containerColor = if (bill.isVoided) Color(0xFFFFF1F0) else Color.White),
                     border = BorderStroke(1.dp, if (bill.isVoided) Color(0xFFD96C65) else Color(0xFFE3E7E8))
                 ) {
-                    Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min)) {
+                    if (returnsMode) {
+                        ReturnBillSummary(bill)
+                    } else Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min)) {
                         Box(Modifier.fillMaxHeight().width(6.dp).background(statusColor))
                         Column(Modifier.weight(1f).padding(start = 12.dp, end = 10.dp, top = 12.dp, bottom = 6.dp)) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -334,7 +367,9 @@ fun BillsScreen(
             if (visibleBills.isEmpty() && !loading) {
                 item {
                     Text(
-                        if (bills.isEmpty()) tr("No saved bills or orders yet. Tap Sync to load them from Shop.", "अभी कोई बिल या ऑर्डर सहेजा नहीं गया। Shop से लोड करने के लिए ‘सिंक’ दबाएँ।")
+                        if (returnsMode && statusFilter == "History") tr("No returns have been recorded yet.", "अभी कोई रिटर्न दर्ज नहीं हुआ है।")
+                        else if (returnsMode) tr("No eligible bills found. Sync bills or check the search.", "कोई योग्य बिल नहीं मिला। बिल सिंक करें या खोज जाँचें।")
+                        else if (bills.isEmpty()) tr("No saved bills or orders yet. Tap Sync to load them from Shop.", "अभी कोई बिल या ऑर्डर सहेजा नहीं गया। Shop से लोड करने के लिए ‘सिंक’ दबाएँ।")
                         else tr("No saved bill or order matches your search.", "आपकी खोज से कोई सहेजा हुआ बिल या ऑर्डर नहीं मिला।"),
                         color = Muted, fontSize = 16.sp, modifier = Modifier.padding(8.dp)
                     )
@@ -384,18 +419,24 @@ fun BillsScreen(
                                         Text("${index + 1}. ${line.name}", color = Ink, fontSize = 16.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
                                         if (line.voided) Text(tr("VOIDED", "रद्द"), color = Color(0xFFB3261E), fontSize = 12.sp, fontWeight = FontWeight.Bold)
                                         else if (bill.paymentMode != "Gift" && line.lineId > 0 && remainingQuantity > 0.0001) {
-                                            IconButton(
-                                                onClick = {
+                                            val openReturn = {
                                                     returnTarget = bill to line
                                                     returnQuantity = ""
                                                     returnMeasureQuantity = ""
                                                     refundMethod = "Cash"
                                                     returnReason = ""
                                                     returnError = null
-                                                },
-                                                modifier = Modifier.size(42.dp).background(Color(0xFFFFF1DF), CircleShape)
-                                            ) {
-                                                Icon(Icons.AutoMirrored.Rounded.AssignmentReturn, contentDescription = tr("Return item", "सामान वापस करें"), tint = Color(0xFF9B4E22))
+                                            }
+                                            if (returnsMode) {
+                                                OutlinedButton(onClick = openReturn, contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp)) {
+                                                    Icon(Icons.AutoMirrored.Rounded.AssignmentReturn, contentDescription = null, tint = Color(0xFF9B4E22), modifier = Modifier.size(18.dp))
+                                                    Spacer(Modifier.width(5.dp))
+                                                    Text(tr("Return", "रिटर्न"), color = Color(0xFF9B4E22), fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                                                }
+                                            } else {
+                                                IconButton(onClick = openReturn, modifier = Modifier.size(42.dp).background(Color(0xFFFFF1DF), CircleShape)) {
+                                                    Icon(Icons.AutoMirrored.Rounded.AssignmentReturn, contentDescription = tr("Return item", "सामान वापस करें"), tint = Color(0xFF9B4E22))
+                                                }
                                             }
                                         }
                                     }
@@ -430,7 +471,11 @@ fun BillsScreen(
         val priceUnit = line.priceUnit()
         val remainingQuantity = (line.quantity - line.returnedQuantity).coerceAtLeast(0.0)
         val remainingMeasure = (line.measureQuantity - line.returnedMeasureQuantity).coerceAtLeast(0.0)
-        val qty = returnQuantity.toDoubleOrNull() ?: 0.0
+        val usePieceStepper = unit == "PIECE" && !line.fractionalQuantity
+        val selectedPieces = stepReturnPieces(returnQuantity.toIntOrNull() ?: 0, 0, remainingQuantity)
+        val fewerPieces = stepReturnPieces(selectedPieces, -1, remainingQuantity)
+        val morePieces = stepReturnPieces(selectedPieces, 1, remainingQuantity)
+        val qty = if (usePieceStepper) selectedPieces.toDouble() else returnQuantity.toDoubleOrNull() ?: 0.0
         val measure = returnMeasureQuantity.toDoubleOrNull() ?: 0.0
         val amountBasis = if (measured) measure else qty
         val remainingBasis = if (measured) remainingMeasure else remainingQuantity
@@ -449,13 +494,38 @@ fun BillsScreen(
                 ) {
                     Text(line.name, color = Ink, fontWeight = FontWeight.SemiBold)
                     Text(tr("Sold: ${formatQuantity(line.quantity)} ${unitShort(unit)} · Returnable: ${formatQuantity(remainingQuantity)} ${unitShort(unit)}", "बिका: ${formatQuantity(line.quantity)} ${unitShort(unit)} · वापसी योग्य: ${formatQuantity(remainingQuantity)} ${unitShort(unit)}"), color = Muted, fontSize = 13.sp)
-                    OutlinedTextField(
-                        value = returnQuantity,
-                        onValueChange = { returnQuantity = it.filter { char -> char.isDigit() || char == '.' } ; returnError = null },
-                        modifier = Modifier.fillMaxWidth(), singleLine = true,
-                        label = { Text(tr("Quantity to return (${unitShort(unit)})", "वापस की मात्रा (${unitShort(unit)})")) },
-                        keyboardOptions = KeyboardOptions(keyboardType = if (line.fractionalQuantity) KeyboardType.Decimal else KeyboardType.Number)
-                    )
+                    if (usePieceStepper) {
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                            Text(tr("Pieces to return", "वापस करने के पीस"), Modifier.weight(1f), color = Ink)
+                            Surface(shape = RoundedCornerShape(12.dp), border = BorderStroke(1.dp, Color(0xFFD5DDE9))) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    IconButton(enabled = !submittingReturn && fewerPieces < selectedPieces, onClick = {
+                                        returnQuantity = fewerPieces.toString()
+                                        returnError = null
+                                    }) {
+                                        Icon(Icons.Rounded.Remove, tr("Decrease return quantity", "वापसी की मात्रा घटाएँ"))
+                                    }
+                                    Box(Modifier.width(36.dp), contentAlignment = Alignment.Center) {
+                                        Text(selectedPieces.toString(), color = Ink, fontWeight = FontWeight.Bold)
+                                    }
+                                    IconButton(enabled = !submittingReturn && morePieces > selectedPieces, onClick = {
+                                        returnQuantity = morePieces.toString()
+                                        returnError = null
+                                    }) {
+                                        Icon(Icons.Rounded.Add, tr("Increase return quantity", "वापसी की मात्रा बढ़ाएँ"))
+                                    }
+                                }
+                            }
+                        }
+                    } else {
+                        OutlinedTextField(
+                            value = returnQuantity,
+                            onValueChange = { returnQuantity = it.filter { char -> char.isDigit() || char == '.' } ; returnError = null },
+                            modifier = Modifier.fillMaxWidth(), singleLine = true,
+                            label = { Text(tr("Quantity to return (${unitShort(unit)})", "वापस की मात्रा (${unitShort(unit)})")) },
+                            keyboardOptions = KeyboardOptions(keyboardType = if (line.fractionalQuantity) KeyboardType.Decimal else KeyboardType.Number)
+                        )
+                    }
                     if (measured) {
                         Text(tr("Original measured amount: ${formatQuantity(line.measureQuantity)} ${unitShort(priceUnit)} · Still returnable: ${formatQuantity(remainingMeasure)} ${unitShort(priceUnit)}", "मूल वजन/लंबाई: ${formatQuantity(line.measureQuantity)} ${unitShort(priceUnit)} · वापसी योग्य: ${formatQuantity(remainingMeasure)} ${unitShort(priceUnit)}"), color = Muted, fontSize = 13.sp)
                         OutlinedTextField(
@@ -491,7 +561,7 @@ fun BillsScreen(
                 }
             },
             confirmButton = {
-                TextButton(enabled = !submittingReturn, onClick = {
+                TextButton(enabled = !submittingReturn && (!usePieceStepper || selectedPieces > 0), onClick = {
                     val validQty = qty > 0 && qty <= remainingQuantity + 0.0001 && (line.fractionalQuantity || kotlin.math.abs(qty - kotlin.math.round(qty)) < 0.0001)
                     val validMeasure = !measured || (measure > 0 && measure <= remainingMeasure + 0.0001)
                     if (!validQty || !validMeasure) {
@@ -534,5 +604,51 @@ fun BillsScreen(
                 TextButton(onClick = { billToEdit = null }) { Text(tr("Cancel", "रद्द करें")) }
             }
         )
+    }
+}
+
+private fun ShopInvoice.hasRecordedReturn(): Boolean =
+    returnedAmount > 0 || items.any { !it.voided && it.returnedQuantity > 0.0 }
+
+@Composable
+private fun ReturnBillSummary(bill: ShopInvoice) {
+    val purchasedItems = bill.items.filterNot { it.voided }
+    val itemCount = purchasedItems.size
+    val hasReturns = bill.hasRecordedReturn()
+    val partiallyReturned = hasReturns && purchasedItems.any { it.quantity - it.returnedQuantity > 0.0001 }
+    val originalAmount = bill.total.toLong() + bill.returnedAmount
+    val amount = NumberFormat.getIntegerInstance(Locale.forLanguageTag("en-IN")).format(originalAmount)
+    val date = runCatching {
+        LocalDate.parse(bill.date.take(10)).format(DateTimeFormatter.ofPattern("d MMM yyyy", Locale.ENGLISH))
+    }.getOrDefault(bill.date)
+
+    Column(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text(bill.number, Modifier.weight(1f), color = Ink, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+            Text("₹$amount", color = Ink, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+        }
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text(bill.customerName.ifBlank { tr("Customer", "ग्राहक") }, Modifier.weight(1f),
+                color = Ink, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(date, color = Muted, fontSize = 13.sp)
+        }
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            val itemLabel = if (itemCount == 1) tr("1 item", "1 सामान") else tr("$itemCount items", "$itemCount सामान")
+            val summary = when {
+                !hasReturns -> itemLabel + " · " + tr("No previous returns", "कोई पिछला रिटर्न नहीं")
+                !partiallyReturned && purchasedItems.isNotEmpty() -> itemLabel + " · " + tr("Fully returned", "पूरा लौटाया गया")
+                else -> itemLabel
+            }
+            Text(summary, Modifier.weight(1f), color = Muted, fontSize = 13.sp)
+            if (partiallyReturned) {
+                Surface(shape = RoundedCornerShape(8.dp), color = Color(0xFFFFF1DF)) {
+                    Text(tr("Partially returned", "आंशिक रिटर्न"), Modifier.padding(horizontal = 6.dp, vertical = 3.dp),
+                        color = Color(0xFF9B4E22), fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                }
+            }
+            Icon(Icons.Rounded.ChevronRight, contentDescription = null, tint = Ink, modifier = Modifier.size(20.dp))
+        }
     }
 }
