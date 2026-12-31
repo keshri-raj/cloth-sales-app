@@ -26,10 +26,19 @@ object BillPdfShare {
     }
 
     private fun writeBillPdf(context: Context, bill: ShopInvoice, bytes: ByteArray): File {
+        return writeSharedPdf(context, bill.number, bytes)
+    }
+
+    fun shareStockAudit(context: Context, date: String, bytes: ByteArray, chooserTitle: String) {
+        val pdf = writeSharedPdf(context, "Avani-Suto-Stock-Audit-$date", bytes)
+        sharePdfFile(context, pdf, chooserTitle, "Avani Suto Stock Audit · $date", "")
+    }
+
+    private fun writeSharedPdf(context: Context, name: String, bytes: ByteArray): File {
         require(bytes.isNotEmpty()) { "The bill PDF is empty." }
         val directory = File(context.cacheDir, "shared-bills")
         if (!directory.exists() && !directory.mkdirs()) throw IllegalStateException("Could not prepare the bill PDF.")
-        val pdf = File(directory, "${safeFileName(bill.number)}.pdf")
+        val pdf = File(directory, "${safeFileName(name)}.pdf")
         pdf.writeBytes(bytes)
         return pdf
     }

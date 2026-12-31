@@ -392,3 +392,97 @@ test('gift bill issues FIFO stock with one non-cash expense and no payment', () 
   assert.equal(f.ctx.financeOverview_({}).totals.expenses, 0);
   assert.equal(f.ctx.financeOverview_({}).totals.balance, 0);
 });
+
+function returnSaleFixture() {
+  const f = fixture();
+  f.tables.Customers = { title: 'Customers', rows: [], headers: [] };
+  f.tables['Sales Invoices'] = { title: 'Sales Invoices', rows: [], headers: ['Invoice Total'] };
+  f.tables.Inventory.headers = ['SKU'];
+  f.tables['Sales Returns'].headers = ['Invoice #', 'SKU', 'Quantity Returned', 'Return Amount', 'Status', 'Cost Returned'];
+  f.ctx.ensureProductImageColumn_ = () => {};
+  f.ctx.ensurePaymentsSheet_ = () => {};
+  f.ctx.ensureSalesReturnsSheet_ = () => {};
+  f.ctx.ensureColumns_ = () => {};
+  f.ctx.saveProductImage_ = () => '';
+  f.ctx.invoiceNumber_ = () => 'INV-RETURN-TEST';
+  f.ctx.dateSerial_ = () => 46375;
+  f.ctx.SpreadsheetApp = { flush() {} };
+  f.ctx.writeRecords_ = (_, rows, affected, cells = []) => {
+    for (const plan of rows) {
+      plan.table.rows.push({ ...plan.record, _rowNumber: plan.rowNumber });
+    }
+    for (const cell of cells) {
+      if (!cell.formula) {
+        cell.table.rows.find(row => row._rowNumber === cell.rowNumber)[cell.header] = cell.value;
+      }
+    }
+  };
+
+  const phone = '0000000042';
+  f.ctx.createCustomer_({}, { name: 'Dummy return customer', phone });
+  const product = f.ctx.createProduct_({}, {
+    name: 'Dummy return product', gender: 'Unisex', unit: 'PIECE', openingStock: 3,
+    sellingPrice: 150, unitCost: 100,
+  });
+  const inventory = f.tables.Inventory.rows.find(row => row.SKU === product.sku);
+  inventory['Current Stock'] = inventory['Opening Stock'];
+  const sale = f.ctx.createInvoice_({}, {
+    customer: { phone }, paymentMode: 'Cash', amountReceived: 450,
+    items: [{ sku: product.sku, quantity: 3, unitPrice: 150 }],
+  }, 'admin');
+  const invoice = f.tables['Sales Invoices'].rows.find(row => row['Invoice #'] === sale.invoiceNumber);
+  const line = f.tables['Sales Items'].rows.find(row => row['Invoice #'] === sale.invoiceNumber);
+  line['Line Total'] = sale.total;
+  invoice['Invoice Total'] = sale.total;
+  const batch = f.tables['Inventory Batches'].rows.find(row => row.SKU === product.sku);
+  assert.equal(sale.paid, 450);
+  assert.equal(batch['Remaining Quantity'], 0);
+  inventory['Current Stock'] = 0;
+
+  return { ...f, sale, line, batch, phone };
+}
+
+function verifyReturnScenario(quantity) {
+  for (const method of ['Cash', 'UPI', 'Card', 'Wallet']) {
+    const f = returnSaleFixture();
+    const refund = quantity * 150;
+    const payload = {
+      invoiceNumber: f.sale.invoiceNumber, lineId: f.line._rowNumber,
+      quantity, settlement: 'REFUND', refundMethod: method, requestId: 'return-1',
+    };
+    const result = f.ctx.partialReturn_({}, payload, 'admin');
+    const returns = f.tables['Sales Returns'].rows;
+    assert.equal(result.amount, refund, method);
+    assert.equal(returns[0]['Refund Method'], method);
+    assert.equal(returns[0]['Quantity Returned'], quantity, method);
+    assert.equal(returns[0]['Cost Returned'], quantity * 100, method);
+    assert.equal(f.batch['Remaining Quantity'], quantity, method);
+
+    const finance = f.ctx.financeOverview_({});
+    const refundEntry = finance.entries.find(entry => entry.type === 'REFUND');
+    assert.equal(finance.totals.cash, 450 - (method === 'Cash' ? refund : 0), method);
+    assert.equal(finance.totals.bank, ['UPI', 'Card'].includes(method) ? -refund : 0, method);
+    if (method === 'Wallet') {
+      assert.equal(refundEntry, undefined);
+      assert.equal(result.creditIssued, refund);
+      assert.equal(f.ctx.customerWalletBalance_(f.tables.Payments, f.tables['Sales Returns'], f.phone), refund);
+    } else {
+      assert.equal(refundEntry.reference, f.sale.invoiceNumber);
+      assert.equal(refundEntry.method, method);
+      assert.equal(refundEntry.paid, refund);
+      assert.equal(result.creditIssued, 0);
+    }
+    assert.equal(f.ctx.partialReturn_({}, payload, 'admin').duplicate, true);
+    assert.throws(() => f.ctx.partialReturn_({}, { ...payload, requestId: 'return-2', quantity: 4 - quantity }, 'admin'),
+      /cannot exceed the quantity still returnable/);
+    assert.equal(returns.length, 1, method);
+  }
+}
+
+test('partial return of a dummy sale restores one piece and routes each refund method correctly', () => {
+  verifyReturnScenario(1);
+});
+
+test('complete return of a dummy sale restores all pieces and routes each refund method correctly', () => {
+  verifyReturnScenario(3);
+});

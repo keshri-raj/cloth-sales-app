@@ -1,6 +1,7 @@
 package com.shop.salesapp.documents
 
 import com.shop.salesapp.data.remote.ShopInvoice
+import com.shop.salesapp.data.remote.StockAudit
 import com.shop.salesapp.ui.model.priceUnit
 import com.shop.salesapp.ui.model.quantityUnit
 import com.shop.salesapp.ui.model.requiresMeasuredQuantity
@@ -10,6 +11,9 @@ import android.graphics.Paint
 import android.graphics.RectF
 import android.graphics.Typeface
 import android.graphics.pdf.PdfDocument
+import com.google.zxing.BarcodeFormat
+import com.google.zxing.qrcode.QRCodeWriter
+import com.shop.salesapp.qr.InvoiceQr
 import java.io.ByteArrayOutputStream
 import java.text.NumberFormat
 import java.util.Locale
@@ -27,6 +31,90 @@ object InvoicePdfGenerator {
     private val orange = 0xFFC62828.toInt()
     private val green = 0xFF2E7D32.toInt()
     private val paper = 0xFFFFFFFF.toInt()
+
+    fun createStockAudit(audit: StockAudit, date: String): ByteArray {
+        val items = requireNotNull(audit.items) { "Stock breakdown is unavailable." }
+        require(items.isNotEmpty()) { "No stock to share." }
+        val numbers = NumberFormat.getNumberInstance(Locale.forLanguageTag("en-IN"))
+        val pages = items.chunked(18)
+        val document = PdfDocument()
+        return try {
+            pages.forEachIndexed { pageIndex, rows ->
+                val page = document.startPage(PdfDocument.PageInfo.Builder(PAGE_WIDTH, PAGE_HEIGHT, pageIndex + 1).create())
+                val canvas = page.canvas
+                canvas.drawColor(paper)
+                drawText(canvas, "Stock Audit", LEFT, 42f, 20f, navy, bold = true)
+                val metadata = RectF(355f, 22f, RIGHT, 75f)
+                canvas.drawRoundRect(metadata, 6f, 6f, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = paleBlue })
+                canvas.drawRoundRect(metadata, 6f, 6f, Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = line
+                    style = Paint.Style.STROKE
+                    strokeWidth = 0.8f
+                })
+                drawText(canvas, "Audit date", 365f, 42f, 9f, muted, bold = true)
+                drawText(canvas, date, RIGHT - 10f, 42f, 9f, navy, align = Paint.Align.RIGHT)
+                drawText(canvas, "Valuation", 365f, 60f, 9f, muted, bold = true)
+                drawText(canvas, "Purchase cost", RIGHT - 10f, 60f, 9f, navy, align = Paint.Align.RIGHT)
+
+                val shop = RectF(LEFT, 85f, RIGHT, 141f)
+                canvas.drawRoundRect(shop, 6f, 6f, Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = line
+                    style = Paint.Style.STROKE
+                    strokeWidth = 0.8f
+                })
+                drawText(canvas, "INVENTORY FOR", LEFT + 10f, 101f, 8f, muted, bold = true)
+                drawText(canvas, "AVANI SUTO CLOTHING & TEXTILES", LEFT + 10f, 116f, 10.5f, navy, bold = true)
+                drawText(canvas, "Main Road, Ward No 11, Simri Bakhtiarpur, Saharsa, Bihar - 852127",
+                    LEFT + 10f, 130f, 8.5f, muted)
+
+                val header = RectF(LEFT, 141f, RIGHT, 165f)
+                canvas.drawRoundRect(header, 4f, 4f, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = navy })
+                drawText(canvas, "#", LEFT + 8f, 157f, 8f, paper, bold = true)
+                drawText(canvas, "CLOTH DESCRIPTION / SKU", LEFT + 29f, 157f, 8f, paper, bold = true)
+                drawText(canvas, "QTY LEFT", 421f, 157f, 8f, paper, bold = true, align = Paint.Align.RIGHT)
+                drawText(canvas, "VALUE AT COST", RIGHT - 8f, 157f, 8f, paper, bold = true, align = Paint.Align.RIGHT)
+
+                rows.forEachIndexed { index, item ->
+                    val y = 182f + index * 31f
+                    drawText(canvas, (pageIndex * 18 + index + 1).toString(), LEFT + 8f, y, 8f, muted)
+                    canvas.save()
+                    canvas.clipRect(LEFT + 29f, y - 12f, 352f, y + 15f)
+                    drawText(canvas, item.name.ifBlank { item.sku }, LEFT + 29f, y, 9f, navy, bold = true)
+                    if (item.name.isNotBlank()) drawText(canvas, item.sku, LEFT + 29f, y + 12f, 8f, muted)
+                    canvas.restore()
+                    val quantity = item.quantity?.let { "${numbers.format(it)} ${unitShort(item.unit)}" } ?: "—"
+                    drawText(canvas, quantity, 421f, y, 9f, navy, align = Paint.Align.RIGHT)
+                    val value = item.costValue?.let { "₹${numbers.format(it)}" } ?: "Unvalued"
+                    drawText(canvas, value, RIGHT - 8f, y, 9f, navy, bold = true, align = Paint.Align.RIGHT)
+                    if (item.estimated) drawText(canvas, "Estimated", RIGHT - 8f, y + 12f, 8f, muted, align = Paint.Align.RIGHT)
+                    drawRule(canvas, y + 18f)
+                }
+
+                if (pageIndex == pages.lastIndex) {
+                    val summaryTop = 177f + rows.size * 31f
+                    val summary = RectF(LEFT, summaryTop, RIGHT, summaryTop + 24f)
+                    canvas.drawRect(summary, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = paleBlue })
+                    drawText(canvas, "${audit.inStockSkus} SKUs IN STOCK", LEFT + 8f, summaryTop + 15f, 9f, navy, bold = true)
+                    val amount = if (audit.costValue == 0.0 && audit.unvaluedSkus > 0) "—" else "₹${numbers.format(audit.costValue)}"
+                    drawText(canvas, "TOTAL AT COST: $amount", RIGHT - 8f, summaryTop + 15f, 10f, navy,
+                        bold = true, align = Paint.Align.RIGHT)
+                    drawText(canvas, "${audit.estimatedSkus} estimated  ·  ${audit.unvaluedSkus} unvalued",
+                        LEFT + 8f, summaryTop + 38f, 8.5f, muted)
+                }
+                drawRule(canvas, PAGE_HEIGHT - 38f)
+                drawText(canvas, "Avani Suto  ·  Stock Audit", LEFT, PAGE_HEIGHT - 22f, 8f, muted)
+                drawText(canvas, "Page ${pageIndex + 1} of ${pages.size}", RIGHT, PAGE_HEIGHT - 22f, 8f, muted,
+                    align = Paint.Align.RIGHT)
+                document.finishPage(page)
+            }
+            ByteArrayOutputStream().use { output ->
+                document.writeTo(output)
+                output.toByteArray()
+            }
+        } finally {
+            document.close()
+        }
+    }
 
     fun create(bill: ShopInvoice, products: List<com.shop.salesapp.data.remote.Product> = emptyList()): ByteArray {
         require(!bill.isVoided) { "This bill has been cancelled." }
@@ -180,7 +268,7 @@ object InvoicePdfGenerator {
             // Summary Block Height Check
             val needsDiscountRow = bill.discount > 0 || bill.items.any { it.discount > 0 }
             val needsExtraRow = bill.miscellaneousExtra > 0
-            val summaryHeight = 125f + (if (needsDiscountRow) 18f else 0f) + (if (needsExtraRow) 18f else 0f)
+            val summaryHeight = 234f + (if (needsDiscountRow) 18f else 0f) + (if (needsExtraRow) 18f else 0f)
             if (y + summaryHeight > PAGE_HEIGHT - 50f) {
                 finishPage()
                 startPage()
@@ -233,12 +321,34 @@ object InvoicePdfGenerator {
             drawText(canvas!!, "For AVANI SUTO", RIGHT, footerTop, 8.5f, navy, bold = true, align = Paint.Align.RIGHT)
             drawText(canvas!!, "Authorized Signature", RIGHT, footerTop + 32f, 8f, muted, align = Paint.Align.RIGHT)
 
+            drawInvoiceQr(canvas!!, bill.number, footerTop + 35f)
+
             finishPage()
             document.writeTo(output)
             return output.toByteArray()
         } finally {
             document.close()
         }
+    }
+
+    private fun drawInvoiceQr(canvas: Canvas, number: String, top: Float) {
+        // The writer's default four-module white margin is part of the printed code.
+        val matrix = QRCodeWriter().encode(InvoiceQr.encode(number), BarcodeFormat.QR_CODE, 1, 1)
+        val size = 72f
+        val module = size / matrix.width
+        canvas.drawRect(LEFT, top, LEFT + size, top + size, Paint().apply { color = paper })
+        val ink = Paint().apply { color = android.graphics.Color.BLACK }
+        for (row in 0 until matrix.height) {
+            for (column in 0 until matrix.width) {
+                if (matrix[column, row]) {
+                    canvas.drawRect(
+                        LEFT + column * module, top + row * module,
+                        LEFT + (column + 1) * module, top + (row + 1) * module, ink
+                    )
+                }
+            }
+        }
+        drawText(canvas, "Scan to find bill", LEFT + size / 2, top + size + 8f, 8f, muted, align = Paint.Align.CENTER)
     }
 
     private fun drawTableHeader(canvas: Canvas, y: Float) {

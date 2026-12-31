@@ -1976,6 +1976,10 @@ internal fun SalesApp(operationScope: CoroutineScope) {
                     customerDue = customerDueSum,
                     customerCount = customerDueCount,
                     customerDuesLoading = billsLoading,
+                    loadDashboard = {
+                        val token = idToken ?: error("Sign in to view the dashboard.")
+                        withContext(Dispatchers.IO) { api.homeDashboard(token) }
+                    },
                     loadFinanceCache = { FinanceStore.load(context) },
                     loadFinanceEntries = {
                         val token = idToken ?: error("Sign in to view Finance.")
@@ -2781,7 +2785,39 @@ internal fun SalesApp(operationScope: CoroutineScope) {
                             billsLoading = false
                         }
                     },
-                        onOpenPdf = { bill -> openBillPdf(bill) },
+                    onScanInvoice = { scanned ->
+                        val scanScreen = screen
+                        scanQr { value -> if (screen == scanScreen) scanned(value) }
+                    },
+                    onLookupInvoice = { number, openBill ->
+                        val scanScreen = screen
+                        val token = idToken
+                        if (token != null && api.isConfigured) {
+                            operationScope.launch {
+                                runCatchingCancellable { withContext(Dispatchers.IO) { api.bills(token) } }
+                                    .onSuccess { result ->
+                                        if (screen != scanScreen || idToken != token) return@onSuccess
+                                        val match = result.firstOrNull { it.number == number }
+                                        if (match == null) {
+                                            message = if (isHindi) "इस QR से कोई बिल नहीं मिला।" else "No bill matches this QR."
+                                        } else {
+                                            openBill(match)
+                                        }
+                                    }
+                                    .onFailure {
+                                        if (screen == scanScreen) {
+                                            message = if (isHindi) "बिल नहीं मिल सका। फिर से कोशिश करें या खोजें।" else "Could not look up this bill. Try again or search manually."
+                                        }
+                                    }
+                            }
+                        } else {
+                            message = if (isHindi) "यह बिल फ़ोन पर सेव नहीं है। इसे खोजने के लिए साइन इन करें।" else "This bill is not saved on this phone. Sign in to look it up."
+                        }
+                    },
+                    onInvalidInvoiceQr = {
+                        message = if (isHindi) "Avani Suto के बिल PDF का QR स्कैन करें।" else "Scan the QR on an Avani Suto invoice PDF."
+                    },
+                    onOpenPdf = { bill -> openBillPdf(bill) },
                     onShareBill = { bill -> shareBillPdf(bill) },
                     sharingBillNumber = sharingBillNumber,
                     onPartialReturn = { returnRequest, complete ->

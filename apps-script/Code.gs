@@ -96,6 +96,14 @@ function dispatchApi_(request) {
         requireAdmin_(user);
         result = withWriteLock_(function () { return updateProduct_(config, payload, user.email); });
         break;
+      case 'homeDashboard':
+        requireAdmin_(user);
+        result = withWriteLock_(function() {
+          const tables = getTables_(config, ['Sales Invoices', 'Inventory', 'Inventory Batches']);
+          const today = Utilities.formatDate(new Date(), APP.timeZone, 'yyyy-MM-dd');
+          return homeDashboard_(tables, today);
+        });
+        break;
       case 'financeOverview':
         requireAdmin_(user);
         result = withWriteLock_(function() { return financeOverview_(config); });
@@ -898,6 +906,105 @@ function financeRecord_(type, category, amount, paid, method, description, refer
     'Unallocated Amount': batchCost_(accounts.unallocated), Method: method,
     Description: description, Reference: reference, 'Client Request ID': requestId, 'Created By': userEmail
   };
+}
+
+function homeDashboard_(tables, today) {
+  const date = new Date(today + 'T00:00:00Z');
+  const year = date.getUTCFullYear();
+  const month = date.getUTCMonth();
+  const day = date.getUTCDate();
+  function shiftedDate(years, months) {
+    const lastDay = new Date(Date.UTC(year + years, month + months + 1, 0)).getUTCDate();
+    return new Date(Date.UTC(year + years, month + months, Math.min(day, lastDay))).toISOString().slice(0, 10);
+  }
+  const starts = {
+    TODAY: today,
+    DAYS_7: new Date(Date.UTC(year, month, day - 6)).toISOString().slice(0, 10),
+    MONTH_1: shiftedDate(0, -1),
+    YEAR_1: shiftedDate(-1, 0),
+    YTD: year + '-01-01',
+    YEARS_5: shiftedDate(-5, 0),
+    ALL: '',
+  };
+  const sales = {};
+  const dailySales = {};
+  Object.keys(starts).forEach(function(period) { sales[period] = 0; });
+  tables['Sales Invoices'].rows.forEach(function(row) {
+    const mode = String(row['Payment Mode'] || '').trim();
+    if (!['Cash', 'UPI', 'Card', 'Credit', 'Split', 'Wallet'].includes(mode) ||
+        String(row.Status || '').trim().toUpperCase() === 'VOIDED' ||
+        String(row['Invoice #'] || '').startsWith('ORD')) return;
+    const date = historyDate_(row.Date);
+    const total = Number(row['Invoice Total']);
+    if (!date || date > today || !Number.isFinite(total) || total < 0) return;
+    dailySales[date] = batchCost_((dailySales[date] || 0) + total);
+    Object.keys(starts).forEach(function(period) {
+      if (date >= starts[period]) sales[period] += total;
+    });
+  });
+  Object.keys(sales).forEach(function(period) { sales[period] = batchCost_(sales[period]); });
+
+  const batchesBySku = new Map();
+  tables['Inventory Batches'].rows.forEach(function(batch) {
+    const sku = String(batch.SKU);
+    if (!batchesBySku.has(sku)) batchesBySku.set(sku, []);
+    batchesBySku.get(sku).push(batch);
+  });
+  const stock = { costValue: 0, inStockSkus: 0, estimatedSkus: 0, unvaluedSkus: 0, items: [] };
+  function cost(value) {
+    return value === '' || value == null ? NaN : Number(value);
+  }
+  tables.Inventory.rows.forEach(function(product) {
+    const quantity = Number(product['Current Stock']);
+    const batches = batchesBySku.get(String(product.SKU)) || [];
+    const batchQuantity = batches.reduce(function(sum, batch) { return sum + Number(batch['Remaining Quantity']); }, 0);
+    if (quantity === 0 && batchQuantity === 0) return;
+    if (quantity > 0) stock.inStockSkus++;
+    const unit = productUnit_(product);
+    const priceUnit = normalizedPricingUnit_(product['Pricing Unit']) || unit;
+    function record(value, estimated) {
+      const costValue = value === null ? null : batchCost_(value);
+      stock.items.push({
+        sku: String(product.SKU), name: String(product['Product Name'] || ''),
+        quantity: Number.isFinite(quantity) ? quantity : null, unit: unit,
+        costValue: costValue, estimated: estimated,
+      });
+      if (costValue === null) stock.unvaluedSkus++;
+      else stock.costValue += costValue;
+      if (estimated) stock.estimatedSkus++;
+    }
+    // The sheet stores pieces, but has no measured balance for weight-priced pieces.
+    if (!Number.isFinite(quantity) || quantity <= 0 || priceUnit !== unit ||
+        (batches.length && Math.abs(batchQuantity - quantity) > 0.0001)) {
+      record(null, false);
+      return;
+    }
+    if (!batches.length) {
+      const unitCost = cost(product['Unit Cost']);
+      if (!Number.isFinite(unitCost) || unitCost < 0) record(null, false);
+      else record(quantity * unitCost, true);
+      return;
+    }
+    let value = 0;
+    let estimated = false;
+    for (const batch of batches) {
+      const remaining = Number(batch['Remaining Quantity']);
+      const unitCost = cost(batch['Unit Cost']);
+      if (!Number.isFinite(remaining) || remaining < 0 || remaining > Number(batch.Quantity) + 0.0001 ||
+          (remaining > 0 && (!Number.isFinite(unitCost) || unitCost < 0 || batch.Unit !== unit || batch['Pricing Unit'] !== priceUnit))) {
+        record(null, false);
+        return;
+      }
+      if (remaining > 0) {
+        value += remaining * unitCost;
+        if (/migration|estimated/i.test(String(batch.Reference || ''))) estimated = true;
+      }
+    }
+    record(value, estimated);
+  });
+  stock.items.sort(function(a,b) { return a.sku.localeCompare(b.sku); });
+  stock.costValue = batchCost_(stock.costValue);
+  return { sales: sales, stock: stock, today: today, periodStarts: starts, dailySales: dailySales };
 }
 
 function financeOverview_(config) {

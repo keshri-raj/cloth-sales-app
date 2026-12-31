@@ -333,6 +333,44 @@ class ShopApiClient(baseUrl: String) {
             .put("requestId", returnRequest.requestId))
     }
 
+    fun homeDashboard(idToken: String): HomeDashboard {
+        val response = request("homeDashboard", idToken, JSONObject())
+        val sales = response.getJSONObject("sales")
+        val stock = response.getJSONObject("stock")
+        val starts = response.optJSONObject("periodStarts") ?: JSONObject()
+        val daily = response.optJSONObject("dailySales") ?: JSONObject()
+        return HomeDashboard(
+            sales = SalesPeriod.entries.associateWith { sales.getDouble(it.name) },
+            today = response.optString("today").takeIf { it.isNotBlank() }?.let(java.time.LocalDate::parse),
+            periodStarts = SalesPeriod.entries.mapNotNull { period ->
+                starts.optString(period.name).takeIf { it.isNotBlank() }
+                    ?.let { period to java.time.LocalDate.parse(it) }
+            }.toMap(),
+            dailySales = daily.keys().asSequence().associate { date ->
+                java.time.LocalDate.parse(date) to daily.getDouble(date)
+            },
+            stock = StockAudit(
+                costValue = stock.getDouble("costValue"),
+                inStockSkus = stock.getInt("inStockSkus"),
+                estimatedSkus = stock.getInt("estimatedSkus"),
+                unvaluedSkus = stock.getInt("unvaluedSkus"),
+                items = stock.optJSONArray("items")?.let { items ->
+                    List(items.length()) { index ->
+                        val item = items.getJSONObject(index)
+                        StockAuditItem(
+                            sku = item.getString("sku"),
+                            name = item.getString("name"),
+                            quantity = if (item.isNull("quantity")) null else item.getDouble("quantity"),
+                            unit = item.getString("unit"),
+                            costValue = if (item.isNull("costValue")) null else item.getDouble("costValue"),
+                            estimated = item.getBoolean("estimated")
+                        )
+                    }
+                }
+            )
+        )
+    }
+
     fun financeEntries(idToken: String): List<FinanceEntry> {
         val rows = request("financeOverview", idToken, JSONObject()).optJSONArray("entries") ?: JSONArray()
         return (0 until rows.length()).mapNotNull { index ->

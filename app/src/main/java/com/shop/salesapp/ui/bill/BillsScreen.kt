@@ -43,6 +43,7 @@ import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.PictureAsPdf
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.QrCodeScanner
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -59,6 +60,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import com.shop.salesapp.qr.InvoiceQr
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -134,12 +137,16 @@ fun BillsScreen(
     onPhone: (String) -> Unit,
     onBack: () -> Unit,
     onSync: () -> Unit,
+    onScanInvoice: ((String) -> Unit) -> Unit,
+    onLookupInvoice: (String, (ShopInvoice) -> Unit) -> Unit,
+    onInvalidInvoiceQr: () -> Unit,
     onOpenPdf: (ShopInvoice) -> Unit,
     onShareBill: (ShopInvoice) -> Unit,
     sharingBillNumber: String?,
     onPartialReturn: (PartialReturnRequest, (String?) -> Unit) -> Unit,
     returnsMode: Boolean = false
 ) {
+    val latestBills by rememberUpdatedState(bills)
     val searchText = phone.trim()
     val searchDigits = CustomerCache.normalizePhone(searchText)
     var typeFilter by remember { mutableStateOf("Bills") }
@@ -179,6 +186,22 @@ fun BillsScreen(
             onValueChange = onPhone,
             modifier = Modifier.fillMaxWidth(),
             leadingIcon = { Icon(Icons.Rounded.Search, null, tint = Muted) },
+            trailingIcon = {
+                IconButton(onClick = {
+                    onScanInvoice { value ->
+                        val number = InvoiceQr.decode(value)
+                        if (number == null) {
+                            onInvalidInvoiceQr()
+                        } else {
+                            val match = latestBills.firstOrNull { it.number == number }
+                            if (match != null) selectedBillDetails = match
+                            else onLookupInvoice(number) { selectedBillDetails = it }
+                        }
+                    }
+                }) {
+                    Icon(Icons.Rounded.QrCodeScanner, contentDescription = tr("Scan invoice QR", "बिल का QR स्कैन करें"), tint = Ink)
+                }
+            },
             placeholder = { Text(tr("Search name, phone, bill or order no.", "नाम, फ़ोन, बिल या ऑर्डर नंबर खोजें")) },
             singleLine = true,
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Text),
@@ -418,7 +441,7 @@ fun BillsScreen(
                                     Row(verticalAlignment = Alignment.CenterVertically) {
                                         Text("${index + 1}. ${line.name}", color = Ink, fontSize = 16.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
                                         if (line.voided) Text(tr("VOIDED", "रद्द"), color = Color(0xFFB3261E), fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                                        else if (bill.paymentMode != "Gift" && line.lineId > 0 && remainingQuantity > 0.0001) {
+                                        else if (!bill.isVoided && !bill.number.startsWith("ORD") && bill.paymentMode != "Gift" && line.lineId > 0 && remainingQuantity > 0.0001) {
                                             val openReturn = {
                                                     returnTarget = bill to line
                                                     returnQuantity = ""
