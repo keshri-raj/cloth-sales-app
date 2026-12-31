@@ -342,7 +342,7 @@ internal fun CombinedFinanceDashboardCard(
 }
 
 @Composable
-private fun RecordedFundsContent(totals: FinanceTotals?) {
+internal fun RecordedFundsContent(totals: FinanceTotals?) {
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Text(totals?.balance?.let(::financeMoney) ?: "—", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 32.sp)
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -382,14 +382,14 @@ private fun FinanceCashFlowContent(period: String, totals: FinanceTotals, onPeri
 }
 
 @Composable
-private fun OutstandingFundsContent(
+internal fun OutstandingFundsContent(
     customerDue: Int?,
     payableDue: Double?,
     customerCount: Int,
     customerDuesLoading: Boolean,
-    payableDetail: String,
-    onReceivables: (() -> Unit)?,
-    onPayables: (() -> Unit)?
+    payableDetail: String = tr("Unpaid expenses", "बकाया खर्च"),
+    onReceivables: (() -> Unit)? = null,
+    onPayables: (() -> Unit)? = null
 ) {
     val collectAmount = customerDue?.toDouble()
     val netBalance = remember(collectAmount, payableDue) {
@@ -439,8 +439,8 @@ private fun OutstandingFundsContent(
 }
 
 @Composable
-internal fun RecordedFundsCard(totals: FinanceTotals?) {
-    Surface(Modifier.fillMaxWidth().heightIn(min = 175.dp), shape = RoundedCornerShape(26.dp), color = FinanceNavy) {
+internal fun RecordedFundsCard(totals: FinanceTotals?, modifier: Modifier = Modifier) {
+    Surface(modifier.fillMaxWidth().height(245.dp), shape = RoundedCornerShape(24.dp), color = FinanceNavy) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text(tr("Recorded funds", "दर्ज राशि"), color = Color(0xFFC9D6E2), fontSize = 14.sp)
             RecordedFundsContent(totals)
@@ -456,9 +456,10 @@ internal fun OutstandingFundsCard(
     customerDuesLoading: Boolean,
     payableDetail: String = tr("Unpaid expenses", "बकाया खर्च"),
     onReceivables: (() -> Unit)? = null,
-    onPayables: (() -> Unit)? = null
+    onPayables: (() -> Unit)? = null,
+    modifier: Modifier = Modifier
 ) {
-    Surface(Modifier.fillMaxWidth().heightIn(min = 175.dp), shape = RoundedCornerShape(26.dp), color = FinanceNavy) {
+    Surface(modifier.fillMaxWidth().height(245.dp), shape = RoundedCornerShape(24.dp), color = FinanceNavy) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text(tr("Outstanding balances", "बकाया राशि"), color = Color(0xFFC9D6E2), fontSize = 14.sp)
             OutstandingFundsContent(

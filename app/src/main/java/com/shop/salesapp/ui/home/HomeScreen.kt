@@ -6,7 +6,6 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -71,8 +70,8 @@ import com.shop.salesapp.data.remote.FinanceTotals
 import com.shop.salesapp.data.remote.financeTotals
 import com.shop.salesapp.documents.BillPdfShare
 import com.shop.salesapp.documents.InvoicePdfGenerator
-import com.shop.salesapp.ui.finance.RecordedFundsCard
-import com.shop.salesapp.ui.finance.OutstandingFundsCard
+import com.shop.salesapp.ui.finance.RecordedFundsContent
+import com.shop.salesapp.ui.finance.OutstandingFundsContent
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -104,6 +103,7 @@ fun HomeScreen(
     customerDue: Int,
     customerCount: Int,
     customerDuesLoading: Boolean,
+    loadDashboardCache: (suspend () -> HomeDashboard?)? = null,
     loadDashboard: suspend () -> HomeDashboard,
     loadFinanceCache: suspend () -> List<FinanceEntry>,
     loadFinanceEntries: suspend () -> List<FinanceEntry>,
@@ -136,7 +136,22 @@ fun HomeScreen(
     var dashboardLoading by remember(signedInEmail) { mutableStateOf(false) }
     var dashboardRefresh by remember(signedInEmail) { mutableStateOf(0) }
     var showStockDetails by rememberSaveable { mutableStateOf(false) }
-    var salesPeriod by rememberSaveable { mutableStateOf(SalesPeriod.TODAY) }
+    var salesPeriod by rememberSaveable { mutableStateOf(SalesPeriod.ALL) }
+
+    LaunchedEffect(signedInEmail, canViewFunds) {
+        if (!canViewFunds || loadDashboardCache == null) return@LaunchedEffect
+        try {
+            val cached = loadDashboardCache()
+            if (cached != null && dashboard == null) {
+                dashboard = cached
+            }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            // The live request can still populate the dashboard.
+        }
+    }
+
     LaunchedEffect(signedInEmail, canViewFunds, dashboardRefresh) {
         if (!canViewFunds) return@LaunchedEffect
         dashboardLoading = true
@@ -234,7 +249,7 @@ fun HomeScreen(
             }
         }
         if (canViewFunds) item {
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 val pages = listOf(
                     tr("Recorded funds", "दर्ज राशि"),
                     tr("Outstanding balances", "बकाया राशि"),
@@ -243,37 +258,35 @@ fun HomeScreen(
                 )
                 val pager = rememberPagerState(pageCount = { pages.size })
                 val scope = rememberCoroutineScope()
-                HorizontalPager(state = pager, modifier = Modifier.fillMaxWidth().heightIn(min = 170.dp),
-                    verticalAlignment = Alignment.Top, pageSpacing = 12.dp) { page ->
-                    when (page) {
-                        0 -> RecordedFundsCard(funds)
-                        1 -> OutstandingFundsCard(
-                            customerDue = customerDue.takeUnless { customerDuesLoading && customerCount == 0 },
-                            payableDue = funds?.due,
-                            customerCount = customerCount,
-                            customerDuesLoading = customerDuesLoading
-                        )
-                        2, 3 -> DashboardSnapshotCard(
-                            title = pages[page],
-                            loading = dashboardLoading,
-                            failed = dashboardError,
-                            onRefresh = { dashboardRefresh++ },
-                            onOpen = if (page == 3) ({ showStockDetails = true }) else null
-                        ) {
-                            if (page == 2) {
-                                SalesSnapshot(dashboard, salesPeriod, onPeriod = { salesPeriod = it })
-                            } else {
-                                StockSnapshot(dashboard?.stock)
-                            }
-                        }
-                    }
-                }
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center) {
-                    pages.forEachIndexed { page, description ->
-                        Box(Modifier.size(26.dp).clickable { scope.launch { pager.animateScrollToPage(page) } }
-                            .semantics { contentDescription = description }, contentAlignment = Alignment.Center) {
-                            Box(Modifier.size(if (pager.currentPage == page) 9.dp else 6.dp)
-                                .background(if (pager.currentPage == page) Ink else Muted.copy(alpha = .3f), CircleShape))
+                HorizontalPager(
+                    state = pager,
+                    modifier = Modifier.fillMaxWidth().height(245.dp),
+                    verticalAlignment = Alignment.Top,
+                    pageSpacing = 12.dp
+                ) { page ->
+                    DashboardSnapshotCard(
+                        title = pages[page],
+                        currentPage = pager.currentPage,
+                        pageCount = pages.size,
+                        pageDescriptions = pages,
+                        onSelectPage = { scope.launch { pager.animateScrollToPage(it) } },
+                        loading = (page == 2 || page == 3) && dashboardLoading && dashboard == null,
+                        failed = (page == 2 || page == 3) && dashboardError,
+                        showingSavedData = dashboard != null,
+                        refreshing = (page == 2 || page == 3) && dashboardLoading,
+                        onRefresh = if (page == 2 || page == 3) ({ dashboardRefresh++ }) else null,
+                        onOpen = if (page == 3) ({ showStockDetails = true }) else null
+                    ) {
+                        when (page) {
+                            0 -> RecordedFundsContent(funds)
+                            1 -> OutstandingFundsContent(
+                                customerDue = customerDue.takeUnless { customerDuesLoading && customerCount == 0 },
+                                payableDue = funds?.due,
+                                customerCount = customerCount,
+                                customerDuesLoading = customerDuesLoading
+                            )
+                            2 -> SalesSnapshot(dashboard, salesPeriod, onPeriod = { salesPeriod = it })
+                            3 -> StockSnapshot(dashboard?.stock)
                         }
                     }
                 }
@@ -374,34 +387,76 @@ fun HomeScreen(
 @Composable
 private fun DashboardSnapshotCard(
     title: String,
-    loading: Boolean,
-    failed: Boolean,
-    onRefresh: () -> Unit,
-    onOpen: (() -> Unit)?,
+    currentPage: Int,
+    pageCount: Int,
+    pageDescriptions: List<String>,
+    onSelectPage: (Int) -> Unit,
+    loading: Boolean = false,
+    failed: Boolean = false,
+    showingSavedData: Boolean = false,
+    refreshing: Boolean = false,
+    onRefresh: (() -> Unit)? = null,
+    onOpen: (() -> Unit)? = null,
     content: @Composable () -> Unit
 ) {
-    val card = Modifier.fillMaxWidth().heightIn(min = 170.dp)
+    val card = Modifier.fillMaxWidth().height(245.dp)
     val modifier = if (onOpen == null) card else card.clickable(
         onClickLabel = tr("View stock breakdown", "स्टॉक का विवरण देखें"),
         role = Role.Button,
         onClick = onOpen
     )
-    Surface(modifier, shape = RoundedCornerShape(24.dp), color = Ink) {
-        Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
+    Surface(modifier, shape = RoundedCornerShape(24.dp), color = Color(0xFF0F2942)) {
+        Column(Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(title, Modifier.weight(1f), color = Color.White, fontSize = 17.sp, fontWeight = FontWeight.Bold)
-                IconButton(onClick = onRefresh, enabled = !loading) {
-                    Icon(Icons.Rounded.Refresh, tr("Refresh dashboard", "डैशबोर्ड रीफ़्रेश करें"),
-                        tint = Color.White.copy(alpha = if (loading) 0.45f else 1f))
+                if (onRefresh != null) {
+                    IconButton(onClick = onRefresh, enabled = !refreshing, modifier = Modifier.size(32.dp)) {
+                        Icon(
+                            Icons.Rounded.Refresh,
+                            tr("Refresh dashboard", "डैशबोर्ड रीफ़्रेश करें"),
+                            tint = Color.White.copy(alpha = if (refreshing) 0.45f else 1f),
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
                 }
             }
-            content()
+            Spacer(Modifier.height(4.dp))
+            Box(Modifier.weight(1f)) {
+                content()
+            }
             if (loading || failed) {
                 Text(
-                    if (loading) tr("Refreshing…", "रीफ़्रेश हो रहा है…")
-                    else tr("Could not refresh. Tap refresh to retry.", "रीफ़्रेश नहीं हुआ। फिर से कोशिश करें।"),
-                    color = Color.White.copy(alpha = 0.8f), fontSize = 12.sp
+                    when {
+                        loading -> tr("Refreshing…", "रीफ़्रेश हो रहा है…")
+                        showingSavedData -> tr("Showing saved figures. Refresh failed.", "सहेजी गई राशि दिख रही है। रीफ़्रेश नहीं हुआ।")
+                        else -> tr("Could not refresh. Tap refresh to retry.", "रीफ़्रेश नहीं हुआ। फिर से कोशिश करें।")
+                    },
+                    color = Color.White.copy(alpha = 0.8f), fontSize = 11.sp
                 )
+            }
+            Row(
+                Modifier.fillMaxWidth().padding(top = 2.dp),
+                horizontalArrangement = Arrangement.Center,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                repeat(pageCount) { pageIndex ->
+                    val active = currentPage == pageIndex
+                    val description = pageDescriptions.getOrElse(pageIndex) { "" }
+                    Box(
+                        Modifier.size(20.dp)
+                            .clickable { onSelectPage(pageIndex) }
+                            .semantics { contentDescription = description },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Box(
+                            Modifier.size(if (active) 8.dp else 5.dp)
+                                .background(
+                                    if (active) Color.White else Color.White.copy(alpha = 0.35f),
+                                    CircleShape
+                                )
+                        )
+                    }
+                }
             }
         }
     }
@@ -409,22 +464,34 @@ private fun DashboardSnapshotCard(
 
 @Composable
 private fun StockSnapshot(stock: StockAudit?) {
-    Text(tr("On-hand value at cost", "मौजूदा स्टॉक का खरीद मूल्य"), color = Color.White.copy(alpha = 0.8f), fontSize = 13.sp)
-    Text(stockAuditAmount(stock), color = Color.White, fontSize = 28.sp, fontWeight = FontWeight.Bold)
-    if (stock != null) {
-        Text(tr("${stock.inStockSkus} SKUs in stock", "स्टॉक में ${stock.inStockSkus} SKU"),
-            color = Color.White, fontSize = 13.sp)
-        if (stock.estimatedSkus > 0) {
-            Text(tr("${stock.estimatedSkus} SKUs use estimated cost", "${stock.estimatedSkus} SKU की लागत अनुमानित है"),
-                color = Color.White.copy(alpha = 0.8f), fontSize = 12.sp)
+    Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.SpaceBetween) {
+        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(tr("On-hand value at cost", "मौजूदा स्टॉक का खरीद मूल्य"), color = Color.White.copy(alpha = 0.8f), fontSize = 13.sp)
+            Text(stockAuditAmount(stock), color = Color.White, fontSize = 28.sp, fontWeight = FontWeight.Bold)
+            if (stock != null) {
+                Text(
+                    tr("${stock.inStockSkus} SKUs in stock", "स्टॉक में ${stock.inStockSkus} SKU"),
+                    color = Color.White.copy(alpha = 0.9f),
+                    fontSize = 13.sp
+                )
+                if (stock.estimatedSkus > 0 || stock.unvaluedSkus > 0) {
+                    Text(
+                        tr("${stock.estimatedSkus} estimated · ${stock.unvaluedSkus} unvalued",
+                            "${stock.estimatedSkus} अनुमानित · ${stock.unvaluedSkus} का मूल्य नहीं"),
+                        color = Color.White.copy(alpha = 0.8f),
+                        fontSize = 12.sp
+                    )
+                }
+            }
         }
-        if (stock.unvaluedSkus > 0) {
-            Text(tr("${stock.unvaluedSkus} SKUs excluded from valuation", "${stock.unvaluedSkus} SKU मूल्य में शामिल नहीं हैं"),
-                color = Color.White.copy(alpha = 0.8f), fontSize = 12.sp)
-        }
+        Text(
+            tr("View stock breakdown ›", "स्टॉक का विवरण देखें ›"),
+            Modifier.padding(bottom = 2.dp),
+            color = Color(0xFF8EE4CD),
+            fontSize = 13.sp,
+            fontWeight = FontWeight.SemiBold
+        )
     }
-    Text(tr("View stock breakdown ›", "स्टॉक का विवरण देखें ›"),
-        Modifier.padding(vertical = 8.dp), color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
 }
 
 internal fun stockAuditAmount(stock: StockAudit?): String =

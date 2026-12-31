@@ -37,6 +37,7 @@ import com.shop.salesapp.ui.shell.SalesAppQrDialogs
 import com.shop.salesapp.ui.shell.SalesAppSavingDialog
 import com.shop.salesapp.data.local.SupplierStore
 import com.shop.salesapp.data.local.FinanceStore
+import com.shop.salesapp.data.local.DashboardStore
 import com.shop.salesapp.ui.finance.FinanceScreen
 import com.shop.salesapp.data.local.CustomerStore
 import com.shop.salesapp.data.local.BillStore
@@ -1949,48 +1950,58 @@ internal fun SalesApp(operationScope: CoroutineScope) {
             val customerDueCount = remember(activeDueBills) { activeDueBills.map { CustomerCache.normalizePhone(it.phone) }.distinct().size }
 
             when (screen) {
-                Screen.Home -> HomeScreen(
-                    padding = insets,
-                    apiConfigured = api.isConfigured,
-                    isSignedIn = idToken != null,
-                    signedInEmail = if (idToken != null) GoogleSignIn.getLastSignedInAccount(context)?.email else null,
-                    userRole = userRole,
-                    isHindi = isHindi,
-                    onLanguageChange = { hindi ->
-                        isHindi = hindi
-                        context.getSharedPreferences("sales_app_preferences", android.content.Context.MODE_PRIVATE)
-                            .edit().putBoolean("use_hindi", hindi).apply()
-                    },
-                    onSignIn = { beginSignIn() },
-                    onCreateBillOrOrder = {
-                        restoreBillDraft()
-                        navigateTo(Screen.Bill)
-                    },
-                    onMakePayment = {
-                        collectCustomerSearch = ""
-                        collectContactName = ""
-                        collectContactPhone = ""
-                        navigateTo(Screen.CollectPayment)
-                    },
-                    onProcurement = if (isAdministrator) ({ navigateTo(Screen.Procurement) }) else null,
-                    customerDue = customerDueSum,
-                    customerCount = customerDueCount,
-                    customerDuesLoading = billsLoading,
-                    loadDashboard = {
-                        val token = idToken ?: error("Sign in to view the dashboard.")
-                        withContext(Dispatchers.IO) { api.homeDashboard(token) }
-                    },
-                    loadFinanceCache = { FinanceStore.load(context) },
-                    loadFinanceEntries = {
-                        val token = idToken ?: error("Sign in to view Finance.")
-                        withContext(Dispatchers.IO) { api.financeEntries(token) }.also { FinanceStore.save(context, it) }
-                    },
-                    onCatalog = { selectedTab = 2; navigateTo(Screen.Catalog) },
-                    onAddProduct = {
-                        restoreNewClothDraft()
-                        navigateTo(Screen.AddProduct)
-                    },
-                )
+                Screen.Home -> {
+                    val account = GoogleSignIn.getLastSignedInAccount(context)?.email?.takeIf { idToken != null }
+                    HomeScreen(
+                        padding = insets,
+                        apiConfigured = api.isConfigured,
+                        isSignedIn = idToken != null,
+                        signedInEmail = account,
+                        userRole = userRole,
+                        isHindi = isHindi,
+                        onLanguageChange = { hindi ->
+                            isHindi = hindi
+                            context.getSharedPreferences("sales_app_preferences", android.content.Context.MODE_PRIVATE)
+                                .edit().putBoolean("use_hindi", hindi).apply()
+                        },
+                        onSignIn = { beginSignIn() },
+                        onCreateBillOrOrder = {
+                            restoreBillDraft()
+                            navigateTo(Screen.Bill)
+                        },
+                        onMakePayment = {
+                            collectCustomerSearch = ""
+                            collectContactName = ""
+                            collectContactPhone = ""
+                            navigateTo(Screen.CollectPayment)
+                        },
+                        onProcurement = if (isAdministrator) ({ navigateTo(Screen.Procurement) }) else null,
+                        customerDue = customerDueSum,
+                        customerCount = customerDueCount,
+                        customerDuesLoading = billsLoading,
+                        loadDashboardCache = {
+                            account?.let { withContext(Dispatchers.IO) { DashboardStore.load(context, it) } }
+                        },
+                        loadDashboard = {
+                            val token = idToken ?: error("Sign in to view the dashboard.")
+                            withContext(Dispatchers.IO) {
+                                api.homeDashboard(token).also { dashboard ->
+                                    account?.let { DashboardStore.save(context, it, dashboard) }
+                                }
+                            }
+                        },
+                        loadFinanceCache = { FinanceStore.load(context) },
+                        loadFinanceEntries = {
+                            val token = idToken ?: error("Sign in to view Finance.")
+                            withContext(Dispatchers.IO) { api.financeEntries(token) }.also { FinanceStore.save(context, it) }
+                        },
+                        onCatalog = { selectedTab = 2; navigateTo(Screen.Catalog) },
+                        onAddProduct = {
+                            restoreNewClothDraft()
+                            navigateTo(Screen.AddProduct)
+                        },
+                    )
+                }
                 Screen.Finance -> FinanceScreen(
                     padding = insets,
                     onKhata = { navigateTo(Screen.Payments) },
