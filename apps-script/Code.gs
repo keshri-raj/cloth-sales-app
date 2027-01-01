@@ -688,7 +688,7 @@ function initializeInventoryBatches() {
         seeded++;
       } else ensureOpeningBatch_(batchTable, batches, product);
       cells.push({ table: tables.Inventory, rowNumber: product._rowNumber, header: 'Stock Value',
-        formula: batchStockValueFormula_(product._rowNumber) });
+        formula: batchStockValueFormula_(product._rowNumber, tables.Inventory.headers) });
     });
     // Preserve the existing historical cost values at the migration boundary.
     // Older receipts may not have exact purchase cost data, so this is the
@@ -705,8 +705,18 @@ function initializeInventoryBatches() {
   });
 }
 
-function batchStockValueFormula_(row) {
-  return '=IF(A' + row + '="","",IF(AND(S' + row + '<>"",S' + row + '<>R' + row + '),"",SUMPRODUCT((\'Inventory Batches\'!$C$2:$C$1000=A' + row + ')*\'Inventory Batches\'!$E$2:$E$1000*\'Inventory Batches\'!$H$2:$H$1000)))';
+function inventoryCell_(row, headers, header) {
+  const columns = headers && headers.length ? headers : APP.sheets.Inventory;
+  const index = columns.indexOf(header);
+  if (index < 0) throw apiError_('Inventory is missing the ' + header + ' column.', 500);
+  return columnLetter_(index + 1) + row;
+}
+
+function batchStockValueFormula_(row, headers) {
+  const sku = inventoryCell_(row, headers, 'SKU');
+  const unit = inventoryCell_(row, headers, 'Unit');
+  const priceUnit = inventoryCell_(row, headers, 'Pricing Unit');
+  return `=IF(${sku}="","",IF(AND(${priceUnit}<>"",${priceUnit}<>${unit}),"",SUMPRODUCT(('Inventory Batches'!$C$2:$C$1000=${sku})*'Inventory Batches'!$E$2:$E$1000*'Inventory Batches'!$H$2:$H$1000)))`;
 }
 
 function batchQuantity_(value) {
@@ -3241,13 +3251,20 @@ function updateCellsRequest_(table, rowNumber, startColumnIndex, endColumnIndex,
 }
 
 function formulasForRow_(title, row, headers) {
-  if (title === 'Inventory') return {
-    'Purchased Qty': '=IF(A' + row + '="","",SUMIFS(\'Purchase Items\'!$F$2:$F$1000,\'Purchase Items\'!$C$2:$C$1000,A' + row + ',\'Purchase Items\'!$' + columnLetter_(APP.sheets['Purchase Items'].indexOf('Mapped Existing Stock') + 1) + '$2:$' + columnLetter_(APP.sheets['Purchase Items'].indexOf('Mapped Existing Stock') + 1) + '$1000,"<>MAPPED"))',
-    'Sold Qty': '=IF(A' + row + '="","",SUMIFS(\'Sales Items\'!$F$2:$F$1000,\'Sales Items\'!$C$2:$C$1000,A' + row + ',\'Sales Items\'!$L$2:$L$1000,"<>VOIDED")-SUMIFS(\'Sales Returns\'!$J$2:$J$1000,\'Sales Returns\'!$H$2:$H$1000,A' + row + ',\'Sales Returns\'!$U$2:$U$1000,"<>VOIDED"))',
-    'Current Stock': '=IF(A' + row + '="","",G' + row + '+I' + row + '-J' + row + '+SUMIFS(\'Stock Adjustments\'!$D$2:$D$1000,\'Stock Adjustments\'!$C$2:$C$1000,A' + row + '))',
-    'Stock Value': batchStockValueFormula_(row),
-    'Stock Status': '=IF(A' + row + '="","",IF(K' + row + '<=0,"Out of Stock",IF(K' + row + '<=H' + row + ',"Low Stock","OK")))',
-  };
+  if (title === 'Inventory') {
+    const cell = function(header) { return inventoryCell_(row, headers, header); };
+    const sku = cell('SKU');
+    const stock = cell('Current Stock');
+    const reorder = cell('Reorder Level');
+    const mapped = columnLetter_(APP.sheets['Purchase Items'].indexOf('Mapped Existing Stock') + 1);
+    return {
+      'Purchased Qty': `=IF(${sku}="","",SUMIFS('Purchase Items'!$F$2:$F$1000,'Purchase Items'!$C$2:$C$1000,${sku},'Purchase Items'!$${mapped}$2:$${mapped}$1000,"<>MAPPED"))`,
+      'Sold Qty': `=IF(${sku}="","",SUMIFS('Sales Items'!$F$2:$F$1000,'Sales Items'!$C$2:$C$1000,${sku},'Sales Items'!$L$2:$L$1000,"<>VOIDED")-SUMIFS('Sales Returns'!$J$2:$J$1000,'Sales Returns'!$H$2:$H$1000,${sku},'Sales Returns'!$U$2:$U$1000,"<>VOIDED"))`,
+      'Current Stock': `=IF(${sku}="","",${cell('Opening Stock')}+${cell('Purchased Qty')}-${cell('Sold Qty')}+SUMIFS('Stock Adjustments'!$D$2:$D$1000,'Stock Adjustments'!$C$2:$C$1000,${sku}))`,
+      'Stock Value': batchStockValueFormula_(row, headers),
+      'Stock Status': `=IF(${sku}="","",IF(${stock}<=0,"Out of Stock",IF(${stock}<=${reorder},"Low Stock","OK")))`,
+    };
+  }
   if (title === 'Customers') return {
     'Total Orders': '=IF(A' + row + '="","",COUNTIFS(\'Sales Invoices\'!$C$2:$C$1000,A' + row + ',\'Sales Invoices\'!$K$2:$K$1000,"<>VOIDED"))',
     'Total Spent': '=IF(A' + row + '="","",SUMIFS(\'Sales Invoices\'!$F$2:$F$1000,\'Sales Invoices\'!$C$2:$C$1000,A' + row + ',\'Sales Invoices\'!$K$2:$K$1000,"<>VOIDED"))',

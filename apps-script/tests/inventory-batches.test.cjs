@@ -77,3 +77,18 @@ test('restocking writes the legacy opening snapshot and receipt batch together',
   assert.equal(receipts[1].record.Reference, transaction.rows[0].record['Adjustment ID']);
   assert.notEqual(receipts[0].rowNumber, receipts[1].rowNumber);
 });
+
+test('inventory formulas reference stock fields by header instead of confusing unit cost with quantity', () => {
+  const row = 66;
+  const formulas = context.formulasForRow_('Inventory', row);
+  assert.match(formulas['Current Stock'], /I66\+K66-L66\+SUMIFS/);
+  assert.match(formulas['Stock Status'], /M66<=0.*M66<=J66/);
+  assert.match(formulas['Stock Value'], /AND\(U66<>"",U66<>T66\)/);
+
+  const reordered = ['SKU', 'Opening Stock', 'Purchased Qty', 'Sold Qty', 'Unit Cost',
+    'Current Stock', 'Reorder Level', 'Pricing Unit', 'Unit'];
+  const moved = context.formulasForRow_('Inventory', row, reordered);
+  assert.match(moved['Current Stock'], /B66\+C66-D66\+SUMIFS/);
+  assert.match(moved['Stock Status'], /F66<=0.*F66<=G66/);
+  assert.match(moved['Stock Value'], /AND\(H66<>"",H66<>I66\)/);
+});
