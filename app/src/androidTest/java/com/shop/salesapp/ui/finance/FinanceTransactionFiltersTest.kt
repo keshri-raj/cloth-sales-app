@@ -8,6 +8,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -15,8 +18,12 @@ import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.dp
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import com.shop.salesapp.data.remote.HomeDashboard
+import com.shop.salesapp.data.remote.StockAudit
+import java.time.LocalDate
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -25,7 +32,7 @@ import org.junit.runner.RunWith
 class FinanceTransactionFiltersTest {
     @get:Rule val compose = createComposeRule()
 
-    @Test fun filtersHaveEqualWidthsAndSingleLineLabelsOnNarrowScreen() {
+    @Before fun showFinanceScreen() {
         compose.setContent {
             MaterialTheme {
                 Box(Modifier.width(320.dp)) {
@@ -40,12 +47,19 @@ class FinanceTransactionFiltersTest {
                         loadCache = { emptyList() },
                         loadEntries = { emptyList() },
                         saveEntry = {},
-                        onBack = {}
+                        onBack = {},
+                        loadSalesDashboard = {
+                            HomeDashboard(emptyMap(), StockAudit(0.0, 0, 0, 0),
+                                LocalDate.of(2026, 12, 31), emptyMap(), emptyMap())
+                        }
                     )
                 }
             }
         }
 
+    }
+
+    @Test fun filtersHaveEqualWidthsAndSingleLineLabelsOnNarrowScreen() {
         compose.onNodeWithText("View all").performClick()
         val tabs = compose.onAllNodes(SemanticsMatcher.keyIsDefined(SemanticsProperties.Selected))
         assertEquals(5, tabs.fetchSemanticsNodes().size)
@@ -64,4 +78,26 @@ class FinanceTransactionFiltersTest {
             assertFalse(label, layouts.single().isLineEllipsized(0))
         }
     }
+    @Test fun eachReportOpensTheCorrectPicker() {
+        compose.onNodeWithText("Reports").assertIsDisplayed()
+        compose.onNodeWithText("Weekly").performClick()
+        compose.onNodeWithText("Weekly report").assertIsDisplayed()
+        compose.onNodeWithText("Last completed week").assertIsDisplayed()
+        compose.onNodeWithContentDescription("Next period").performClick()
+        compose.onNodeWithText("This week").assertIsDisplayed()
+        compose.onNodeWithContentDescription("Previous period").performClick()
+        compose.onNodeWithText("Last completed week").assertIsDisplayed()
+        compose.onNodeWithText("Save CSV").assertIsEnabled()
+        compose.onNodeWithContentDescription("Close report").performClick()
+
+        compose.onNodeWithText("Monthly").performClick()
+        compose.onNodeWithText("Monthly report").assertIsDisplayed()
+        compose.onNodeWithText("Last completed month").assertIsDisplayed()
+        compose.onNodeWithText("Save CSV").assertIsEnabled()
+        compose.onNodeWithContentDescription("Close report").performClick()
+        compose.onNodeWithText("Yearly").performClick()
+        compose.onNodeWithText("Yearly sales report").assertIsDisplayed()
+        compose.onNodeWithText("Save CSV").assertIsEnabled()
+    }
+
 }

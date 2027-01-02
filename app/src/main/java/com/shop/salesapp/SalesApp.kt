@@ -1949,14 +1949,25 @@ internal fun SalesApp(operationScope: CoroutineScope) {
             val customerDueSum = remember(activeDueBills) { activeDueBills.sumOf { it.due } }
             val customerDueCount = remember(activeDueBills) { activeDueBills.map { CustomerCache.normalizePhone(it.phone) }.distinct().size }
 
+            val dashboardAccount = GoogleSignIn.getLastSignedInAccount(context)?.email?.takeIf { idToken != null }
+            suspend fun loadSavedDashboard() = dashboardAccount?.let {
+                withContext(Dispatchers.IO) { DashboardStore.load(context, it) }
+            }
+            suspend fun loadHomeDashboard(): com.shop.salesapp.data.remote.HomeDashboard {
+                val token = idToken ?: error("Sign in to view the dashboard.")
+                return withContext(Dispatchers.IO) {
+                    api.homeDashboard(token).also { dashboard ->
+                        dashboardAccount?.let { DashboardStore.save(context, it, dashboard) }
+                    }
+                }
+            }
             when (screen) {
                 Screen.Home -> {
-                    val account = GoogleSignIn.getLastSignedInAccount(context)?.email?.takeIf { idToken != null }
                     HomeScreen(
                         padding = insets,
                         apiConfigured = api.isConfigured,
                         isSignedIn = idToken != null,
-                        signedInEmail = account,
+                        signedInEmail = dashboardAccount,
                         userRole = userRole,
                         isHindi = isHindi,
                         onLanguageChange = { hindi ->
@@ -1979,17 +1990,8 @@ internal fun SalesApp(operationScope: CoroutineScope) {
                         customerDue = customerDueSum,
                         customerCount = customerDueCount,
                         customerDuesLoading = billsLoading,
-                        loadDashboardCache = {
-                            account?.let { withContext(Dispatchers.IO) { DashboardStore.load(context, it) } }
-                        },
-                        loadDashboard = {
-                            val token = idToken ?: error("Sign in to view the dashboard.")
-                            withContext(Dispatchers.IO) {
-                                api.homeDashboard(token).also { dashboard ->
-                                    account?.let { DashboardStore.save(context, it, dashboard) }
-                                }
-                            }
-                        },
+                        loadDashboardCache = { loadSavedDashboard() },
+                        loadDashboard = { loadHomeDashboard() },
                         loadFinanceCache = { FinanceStore.load(context) },
                         loadFinanceEntries = {
                             val token = idToken ?: error("Sign in to view Finance.")
@@ -2024,6 +2026,8 @@ internal fun SalesApp(operationScope: CoroutineScope) {
                         val token = idToken ?: error("Sign in to save a finance entry.")
                         withContext(Dispatchers.IO) { api.createFinanceEntry(token, entry) }
                     },
+                    loadSalesDashboard = { loadHomeDashboard() },
+                    loadSavedSalesDashboard = { loadSavedDashboard() },
                     onBack = { navigateBack() }
                 )
                 Screen.BillCenter -> BillCenterScreen(

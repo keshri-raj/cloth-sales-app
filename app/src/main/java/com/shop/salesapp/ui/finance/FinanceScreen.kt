@@ -18,6 +18,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AccountBalanceWallet
 import androidx.compose.material.icons.rounded.SwapHoriz
 import androidx.compose.material.icons.rounded.ChevronRight
+import androidx.compose.material.icons.rounded.FileDownload
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Inventory2
@@ -29,6 +30,7 @@ import androidx.compose.material.icons.rounded.ArrowDownward
 import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -42,6 +44,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.shop.salesapp.data.remote.FinanceEntry
 import com.shop.salesapp.data.remote.FinanceEntryRequest
+import com.shop.salesapp.data.remote.HomeDashboard
+import com.shop.salesapp.ui.home.YearlySalesReport
 import com.shop.salesapp.data.remote.financeTotals
 import com.shop.salesapp.data.remote.FinanceTotals
 import java.time.LocalDate
@@ -81,14 +85,20 @@ internal fun FinanceScreen(
     loadCache: suspend () -> List<FinanceEntry>,
     loadEntries: suspend () -> List<FinanceEntry>,
     saveEntry: suspend (FinanceEntryRequest) -> Unit,
-    onBack: () -> Unit
+    onBack: () -> Unit,
+    loadSalesDashboard: (suspend () -> HomeDashboard)? = null,
+    loadSavedSalesDashboard: (suspend () -> HomeDashboard?)? = null
 ) {
+    var hasFinanceSnapshot by remember { mutableStateOf(false) }
+    var financeSnapshotIsLive by remember { mutableStateOf(false) }
     var entries by remember { mutableStateOf<List<FinanceEntry>>(emptyList()) }
     var loading by remember { mutableStateOf(true) }
     var error by remember { mutableStateOf<String?>(null) }
     var refresh by remember { mutableIntStateOf(0) }
     var filter by remember { mutableStateOf("ALL") }
     var period by remember { mutableStateOf("Month") }
+    var showYearlyReport by rememberSaveable { mutableStateOf(false) }
+    var reportPeriod by rememberSaveable { mutableStateOf<FinanceReportPeriod?>(null) }
     var showAll by remember { mutableStateOf(false) }
     var editor by remember { mutableStateOf<String?>(null) }
     var selectedEntry by remember { mutableStateOf<FinanceEntry?>(null) }
@@ -100,6 +110,7 @@ internal fun FinanceScreen(
             val cached = loadCache()
             if (cached.isNotEmpty()) {
                 entries = cached
+                hasFinanceSnapshot = true
                 loading = false
             }
         } else {
@@ -108,10 +119,13 @@ internal fun FinanceScreen(
         try {
             val remote = loadEntries()
             entries = remote
+            hasFinanceSnapshot = true
+            financeSnapshotIsLive = true
             error = null
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (failure: Exception) {
+            financeSnapshotIsLive = false
             if (entries.isEmpty()) {
                 error = failure.message ?: "Could not sync finance entries."
             }
@@ -157,6 +171,9 @@ internal fun FinanceScreen(
                         onReceivables = onKhata,
                         onPayables = { filter = "DUE"; showAll = true }
                     )
+                }
+                item {
+                    FinanceReportsRow(onSelect = { reportPeriod = it }, onYearly = { showYearlyReport = true })
                 }
                 item {
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
@@ -222,6 +239,20 @@ internal fun FinanceScreen(
             }
         }
     }
+    FinanceReportDownload(
+        period = reportPeriod,
+        onClose = { reportPeriod = null },
+        snapshot = entries.takeIf { hasFinanceSnapshot },
+        snapshotIsLive = financeSnapshotIsLive,
+        loadSavedEntries = loadCache,
+        loadEntries = loadEntries
+    )
+    YearlySalesReport(
+        open = showYearlyReport,
+        loadSavedDashboard = loadSavedSalesDashboard,
+        loadDashboard = loadSalesDashboard,
+        onClose = { showYearlyReport = false }
+    )
     selectedEntry?.let { entry ->
         val action: (() -> Unit)? = when {
             entry.category == "Procurement" -> onPurchase
@@ -242,6 +273,39 @@ internal fun FinanceScreen(
             settlementEntry = null
             refresh++
         })
+    }
+}
+
+@Composable
+private fun FinanceReportsRow(onSelect: (FinanceReportPeriod) -> Unit, onYearly: () -> Unit) {
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(14.dp),
+        color = Color.White,
+        border = BorderStroke(1.dp, Color(0xFFDDE6E9))
+    ) {
+        Column(Modifier.padding(horizontal = 12.dp, vertical = 4.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(Icons.Rounded.FileDownload, null, tint = IncomeGreen, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(6.dp))
+                Text(tr("Reports", "रिपोर्ट"), color = Ink, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+            }
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                listOf(
+                    tr("Weekly", "साप्ताहिक") to { onSelect(FinanceReportPeriod.WEEK) },
+                    tr("Monthly", "मासिक") to { onSelect(FinanceReportPeriod.MONTH) },
+                    tr("Yearly", "वार्षिक") to onYearly
+                ).forEach { (label, action) ->
+                    Button(
+                        onClick = action,
+                        modifier = Modifier.weight(1f),
+                        shape = RoundedCornerShape(10.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFE2F3EE), contentColor = IncomeGreen),
+                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 6.dp)
+                    ) { Text(label, fontSize = 13.sp, fontWeight = FontWeight.SemiBold) }
+                }
+            }
+        }
     }
 }
 

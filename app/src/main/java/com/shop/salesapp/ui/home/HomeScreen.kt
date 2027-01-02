@@ -28,6 +28,7 @@ import androidx.compose.material.icons.rounded.AccountCircle
 import androidx.compose.material.icons.rounded.AddShoppingCart
 import androidx.compose.material.icons.rounded.Storefront
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.FileDownload
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.AlertDialog
@@ -66,10 +67,11 @@ import com.shop.salesapp.data.remote.HomeDashboard
 import com.shop.salesapp.data.remote.SalesPeriod
 import com.shop.salesapp.data.remote.StockAudit
 import com.shop.salesapp.data.remote.FinanceEntry
-import com.shop.salesapp.data.remote.FinanceTotals
 import com.shop.salesapp.data.remote.financeTotals
 import com.shop.salesapp.documents.BillPdfShare
 import com.shop.salesapp.documents.InvoicePdfGenerator
+import com.shop.salesapp.ui.finance.FinanceReportDownload
+import com.shop.salesapp.ui.finance.FinanceReportPeriod
 import com.shop.salesapp.ui.finance.RecordedFundsContent
 import com.shop.salesapp.ui.finance.OutstandingFundsContent
 import androidx.compose.ui.semantics.Role
@@ -116,14 +118,17 @@ fun HomeScreen(
     var userMenuExpanded by remember { mutableStateOf(false) }
     var showAppInfo by remember { mutableStateOf(false) }
     val canViewFunds = userRole == "ADMIN" && isSignedIn
-    var funds by remember(signedInEmail, canViewFunds) { mutableStateOf<FinanceTotals?>(null) }
+    var financeEntries by remember(signedInEmail, canViewFunds) { mutableStateOf<List<FinanceEntry>?>(null) }
+    var financeEntriesAreLive by remember(signedInEmail, canViewFunds) { mutableStateOf(false) }
+    val funds = remember(financeEntries) { financeEntries?.let(::financeTotals) }
     var fundsSyncFailed by remember(signedInEmail) { mutableStateOf(false) }
     LaunchedEffect(signedInEmail, canViewFunds) {
         if (!canViewFunds) return@LaunchedEffect
         try {
             val cached = loadFinanceCache()
-            if (cached.isNotEmpty()) funds = financeTotals(cached)
-            funds = financeTotals(loadFinanceEntries())
+            if (cached.isNotEmpty()) financeEntries = cached
+            financeEntries = loadFinanceEntries()
+            financeEntriesAreLive = true
             fundsSyncFailed = false
         } catch (cancelled: CancellationException) {
             throw cancelled
@@ -132,6 +137,10 @@ fun HomeScreen(
         }
     }
     var dashboard by remember(signedInEmail) { mutableStateOf<HomeDashboard?>(null) }
+    var dashboardIsLive by remember(signedInEmail) { mutableStateOf(false) }
+    var showReportOptions by rememberSaveable { mutableStateOf(false) }
+    var financeReportPeriod by rememberSaveable { mutableStateOf<FinanceReportPeriod?>(null) }
+    var showYearlySalesReport by rememberSaveable { mutableStateOf(false) }
     var dashboardError by remember(signedInEmail) { mutableStateOf(false) }
     var dashboardLoading by remember(signedInEmail) { mutableStateOf(false) }
     var dashboardRefresh by remember(signedInEmail) { mutableStateOf(0) }
@@ -158,10 +167,12 @@ fun HomeScreen(
         dashboardError = false
         try {
             dashboard = loadDashboard()
+            dashboardIsLive = true
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: Exception) {
             dashboardError = true
+            dashboardIsLive = false
         } finally {
             dashboardLoading = false
         }
@@ -274,6 +285,7 @@ fun HomeScreen(
                         failed = (page == 2 || page == 3) && dashboardError,
                         showingSavedData = dashboard != null,
                         refreshing = (page == 2 || page == 3) && dashboardLoading,
+                        onDownload = if (page == 2) ({ showReportOptions = true }) else null,
                         onRefresh = if (page == 2 || page == 3) ({ dashboardRefresh++ }) else null,
                         onOpen = if (page == 3) ({ showStockDetails = true }) else null
                     ) {
@@ -325,6 +337,57 @@ fun HomeScreen(
                 )
             }
         }
+    }
+    if (canViewFunds) {
+        if (showReportOptions) {
+            AlertDialog(
+                onDismissRequest = { showReportOptions = false },
+                title = { Text(tr("Reports", "रिपोर्ट")) },
+                text = {
+                    Column {
+                        TextButton(
+                            onClick = {
+                                showReportOptions = false
+                                financeReportPeriod = FinanceReportPeriod.WEEK
+                            }
+                        ) { Text(tr("Weekly", "साप्ताहिक")) }
+                        TextButton(
+                            onClick = {
+                                showReportOptions = false
+                                financeReportPeriod = FinanceReportPeriod.MONTH
+                            }
+                        ) { Text(tr("Monthly", "मासिक")) }
+                        TextButton(
+                            onClick = {
+                                showReportOptions = false
+                                showYearlySalesReport = true
+                            }
+                        ) { Text(tr("Yearly", "वार्षिक")) }
+                    }
+                },
+                confirmButton = {
+                    TextButton(onClick = { showReportOptions = false }) {
+                        Text(tr("Cancel", "रद्द करें"))
+                    }
+                }
+            )
+        }
+        FinanceReportDownload(
+            period = financeReportPeriod,
+            onClose = { financeReportPeriod = null },
+            snapshot = financeEntries,
+            snapshotIsLive = financeEntriesAreLive,
+            loadSavedEntries = loadFinanceCache,
+            loadEntries = loadFinanceEntries
+        )
+        YearlySalesReport(
+            open = showYearlySalesReport,
+            dashboard = dashboard,
+            usingSavedData = !dashboardIsLive,
+            loadSavedDashboard = loadDashboardCache,
+            loadDashboard = if (dashboard?.today == null) loadDashboard else null,
+            onClose = { showYearlySalesReport = false }
+        )
     }
     if (canViewFunds && showStockDetails) {
         val scope = rememberCoroutineScope()
@@ -396,6 +459,7 @@ private fun DashboardSnapshotCard(
     showingSavedData: Boolean = false,
     refreshing: Boolean = false,
     onRefresh: (() -> Unit)? = null,
+    onDownload: (() -> Unit)? = null,
     onOpen: (() -> Unit)? = null,
     content: @Composable () -> Unit
 ) {
@@ -409,6 +473,13 @@ private fun DashboardSnapshotCard(
         Column(Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(title, Modifier.weight(1f), color = Color.White, fontSize = 17.sp, fontWeight = FontWeight.Bold)
+                if (onDownload != null) {
+                    TextButton(onClick = onDownload, contentPadding = PaddingValues(horizontal = 6.dp)) {
+                        Icon(Icons.Rounded.FileDownload, null, tint = Color.White, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text(tr("Report", "रिपोर्ट"), color = Color.White, fontSize = 12.sp)
+                    }
+                }
                 if (onRefresh != null) {
                     IconButton(onClick = onRefresh, enabled = !refreshing, modifier = Modifier.size(32.dp)) {
                         Icon(
